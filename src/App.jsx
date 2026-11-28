@@ -3745,7 +3745,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const summaryRows = [
     ["Name", title || "—"],
     ["When", [date || "No date", endDate ? `– ${endDate}` : null, startTime ? `· ${formatTimeStr(startTime)}` : null].filter(Boolean).join(" ")],
-    ["Where", venueMode ? ([venueName, venueCity].filter(Boolean).join(", ") || "—") : (field?.name || "—")],
+    ["Where", venueMode ? ([venueName, venueCity, venueState].filter(Boolean).join(", ") || "—") : (field?.name || "—")],
     ["Price", isFreeEvent ? "Free" : (displayPrice(price) || "—")],
     ["Capacity", String(maxCapacity || "").trim() ? String(maxCapacity) : "No limit"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
