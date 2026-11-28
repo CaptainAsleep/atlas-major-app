@@ -555,6 +555,32 @@ function LoginScreen({ signIn, signUp, sendPasswordReset }) {
   );
 }
 
+/* ---------- Venue waiver (2026-11-28) ---------- */
+// A Major's optional second waiver, from the venue it runs at
+// (event.venueWaiver). Mirrors atlas-players-app/functions/venueWaiver.js —
+// keep in step. Venue signature docs carry waiverKind: "venue".
+const hasVenueWaiver = (ev) => ev?.isMajor === true && typeof ev?.venueWaiver?.text === "string" && ev.venueWaiver.text.trim().length > 0;
+const isVenueSig = (s) => s?.waiverKind === "venue";
+const eventNeedsWaivers = (ev) => !!ev?.waiver || hasVenueWaiver(ev);
+// uids whose own (adult) signatures cover every waiver the event asks for.
+function fullySignedUids(signatures, ev) {
+  const needEvent = !!ev?.waiver;
+  const needVenue = hasVenueWaiver(ev);
+  const eventUids = new Set();
+  const venueUids = new Set();
+  for (const s of signatures || []) {
+    if (!s?.uid || s.dependentId) continue;
+    if (isVenueSig(s)) venueUids.add(s.uid);
+    else if (s.guardianAbsent !== true) eventUids.add(s.uid);
+  }
+  const all = new Set();
+  for (const s of signatures || []) {
+    if (!s?.uid) continue;
+    if ((!needEvent || eventUids.has(s.uid)) && (!needVenue || venueUids.has(s.uid))) all.add(s.uid);
+  }
+  return all;
+}
+
 /* ---------- Dashboard ---------- */
 /* ---------- Shared pieces for the 2026-11 operator redesign ---------- */
 const APP_LABEL = "Atlas Major";
@@ -683,8 +709,8 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
   const { afterActionBanner } = useAfterActionCandidate(events);
   const [selectedActivity, setSelectedActivity] = useState(null);
 
-  const signedUids = new Set(nextSignatures.map((s) => s.uid).filter(Boolean));
-  const missingWaivers = next && next.waiver && !nextBookingsLoading && !nextSigsLoading ? nextBookings.filter((b) => !signedUids.has(b.uid)).length : 0;
+  const signedUids = fullySignedUids(nextSignatures, next);
+  const missingWaivers = next && eventNeedsWaivers(next) && !nextBookingsLoading && !nextSigsLoading ? nextBookings.filter((b) => !signedUids.has(b.uid)).length : 0;
   const checkedInCount = nextBookings.filter((b) => b.checkedIn).length;
   const daysOut = next ? daysUntil(next.date) : null;
   const isToday = daysOut !== null && daysOut <= 0;
@@ -767,9 +793,9 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
                   <div className="text-[22px] font-bold leading-none mt-1.5 truncate" style={{ ...cond, color: T.ash }}>{nextBookingsLoading ? "…" : formatMoney(paidTakeCents(nextBookings))}</div>
                 </div>
                 <div className="px-4 py-3 min-w-0" style={{ borderLeft: `1px solid ${T.line}` }}>
-                  <div className="text-[10px] font-semibold uppercase leading-none" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.08em" }}>{next.waiver ? "Waivers" : "Booked"}</div>
+                  <div className="text-[10px] font-semibold uppercase leading-none" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.08em" }}>{eventNeedsWaivers(next) ? "Waivers" : "Booked"}</div>
                   <div className="text-[22px] font-bold leading-none mt-1.5" style={{ ...cond, color: T.ash }}>
-                    {nextBookingsLoading || (next.waiver && nextSigsLoading) ? "…" : next.waiver ? <>{nextBookings.length - missingWaivers}<span style={{ color: T.ashFaint, fontSize: 16 }}>/{nextBookings.length}</span></> : nextBookings.length}
+                    {nextBookingsLoading || (eventNeedsWaivers(next) && nextSigsLoading) ? "…" : eventNeedsWaivers(next) ? <>{nextBookings.length - missingWaivers}<span style={{ color: T.ashFaint, fontSize: 16 }}>/{nextBookings.length}</span></> : nextBookings.length}
                   </div>
                 </div>
                 <div className="px-4 py-3 min-w-0" style={{ borderLeft: `1px solid ${T.line}` }}>
@@ -886,7 +912,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
                   >
                     <FileSignature size={16} color={T.good} className="flex-shrink-0" />
                     <div className="flex-1 min-w-0 text-[13px]" style={{ ...body, color: T.ashDim }}>
-                      <span style={{ fontWeight: 600, color: T.ash }}>{a.signedName}</span> signed the waiver for {ev?.title || "an event"}
+                      <span style={{ fontWeight: 600, color: T.ash }}>{a.signedName}</span> {a.guardianAbsent ? "confirmed they're not playing at" : isVenueSig(a) ? "signed the venue waiver for" : "signed the waiver for"} {ev?.title || "an event"}
                     </div>
                     {a.signedAt && (
                       <div className="text-[10px] flex-shrink-0" style={{ ...mono, color: T.ashFaint }}>{timeAgo(a.signedAt)}</div>
@@ -3030,7 +3056,10 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
       noShowCount: reservedCount - checkedInCount,
       checkInRate: reservedCount > 0 ? (checkedInCount / reservedCount) * 100 : null,
       revenueCents,
-      waiverCount: aarSignatures.length,
+      // Event waiver docs only — venue waiver docs and "not playing"
+      // acknowledgements are counted on their own.
+      waiverCount: aarSignatures.filter((s) => !isVenueSig(s) && s.guardianAbsent !== true).length,
+      venueWaiverCount: aarSignatures.filter(isVenueSig).length,
       interestedCount: aarInterestedCount,
       rentalCounts,
       choiceCounts,
@@ -3042,8 +3071,8 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
 
   const todayStr = localDateStr();
   const cap = typeof ev.maxCapacity === "number" ? ev.maxCapacity : null;
-  const signedUidsLive = new Set(aarSignatures.map((s) => s.uid).filter(Boolean));
-  const missingWaiversLive = ev.waiver ? aarBookings.filter((b) => !signedUidsLive.has(b.uid)).length : 0;
+  const signedUidsLive = fullySignedUids(aarSignatures, ev);
+  const missingWaiversLive = eventNeedsWaivers(ev) ? aarBookings.filter((b) => !signedUidsLive.has(b.uid)).length : 0;
   const rentalsLive = {};
   aarBookings.forEach((b) => (b.selectedRentals || []).forEach((r) => {
     rentalsLive[r.name] = (rentalsLive[r.name] || 0) + (Number.isInteger(r.qty) && r.qty > 0 ? r.qty : 1);
@@ -3088,7 +3117,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
         <div className="grid grid-cols-3 gap-2 mt-1">
           <StatTile label="Booked" onClick={() => onOpenRoster(ev)} value={<>{ev.bookedCount || 0}{cap ? <span style={{ color: T.ashFaint, fontSize: 16 }}>/{cap}</span> : null}</>} />
           <StatTile label="Collected" value={aarBookingsLoading ? "…" : formatMoney(paidTakeCents(aarBookings))} />
-          {ev.waiver ? (
+          {eventNeedsWaivers(ev) ? (
             <StatTile label="Waivers" value={aarBookingsLoading || aarSigsLoading ? "…" : <>{aarBookings.length - missingWaiversLive}<span style={{ color: T.ashFaint, fontSize: 16 }}>/{aarBookings.length}</span></>} />
           ) : (
             <StatTile label="Interested" value={ev.interestCount || 0} />
@@ -3171,12 +3200,14 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
           </>
         )}
 
-        {ev.waiver && (
+        {eventNeedsWaivers(ev) && (
           <>
-            <Eyebrow>Waiver</Eyebrow>
+            <Eyebrow>{ev.waiver && hasVenueWaiver(ev) ? "Waivers" : "Waiver"}</Eyebrow>
             <div className="p-3 flex items-center gap-2 mb-5" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
               <FileSignature size={15} color={T.ashDim} />
-              <span className="text-[13px]" style={{ ...body, color: T.ashDim }}>Required for this event</span>
+              <span className="text-[13px]" style={{ ...body, color: T.ashDim }}>
+                {ev.waiver && hasVenueWaiver(ev) ? `Event waiver and ${ev.venueWaiver.venueName || ev.venueName || "venue"} waiver required` : hasVenueWaiver(ev) ? `${ev.venueWaiver.venueName || ev.venueName || "Venue"} waiver required` : "Required for this event"}
+              </span>
             </div>
           </>
         )}
@@ -3210,7 +3241,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
             <div className="grid grid-cols-2 gap-2 mb-3">
               <div className="p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
                 <div className="text-[16px] font-semibold" style={{ ...display, color: T.ash }}>{aarStats.waiverCount}</div>
-                <div className="text-[10px]" style={{ ...body, color: T.ashFaint }}>Waiver Signatures</div>
+                <div className="text-[10px]" style={{ ...body, color: T.ashFaint }}>Waiver Signatures{aarStats.venueWaiverCount ? ` · ${aarStats.venueWaiverCount} venue` : ""}</div>
               </div>
               <div className="p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
                 <div className="text-[16px] font-semibold" style={{ ...display, color: T.ash }}>
@@ -3381,10 +3412,24 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     }
   };
   const [maxCapacity, setMaxCapacity] = useState(existing?.maxCapacity || "");
+  // Ticket sales cutoff (2026-11-28): optional date + time, the event's own
+  // wall clock (same as date/startTime). Empty = sell until the event ends.
+  const [salesCloseDate, setSalesCloseDate] = useState(existing?.salesCloseDate || "");
+  const [salesCloseTime, setSalesCloseTime] = useState(existing?.salesCloseTime || "23:59");
+  // Rough editor-side check (no time zone math needed: both are the event's
+  // wall clock). The real rule is salesCutoffMs in the player app/functions.
+  const salesLastDay = endDate || date;
+  const salesCutoffIgnored = !!salesCloseDate && !!salesLastDay && (
+    salesCloseDate > salesLastDay
+    || (salesCloseDate === salesLastDay && /^\d{2}:\d{2}$/.test(endTime || "") && (salesCloseTime || "23:59") >= endTime)
+  );
   const [type, setType] = useState(existing?.type || "OUTDOOR");
   const [description, setDescription] = useState(existing?.description || "");
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl || null);
   const [waiverText, setWaiverText] = useState(existing?.waiver?.text || "");
+  // Venue waiver (Majors, 2026-11-28): optional second waiver from the venue.
+  const [venueWaiverText, setVenueWaiverText] = useState(existing?.venueWaiver?.text || "");
+  const [venueWaiverName, setVenueWaiverName] = useState(existing?.venueWaiver?.venueName || "");
   const [patchName, setPatchName] = useState(existing?.checkInPatch?.name || "");
   const [patchImageUrl, setPatchImageUrl] = useState(existing?.checkInPatch?.imageUrl || null);
   const [patchUploading, setPatchUploading] = useState(false);
@@ -3466,6 +3511,8 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     title !== snapshot.title || date !== snapshot.date || endDate !== snapshot.endDate ||
     startTime !== snapshot.startTime || endTime !== snapshot.endTime || briefingTime !== snapshot.briefingTime || price !== snapshot.price || maxCapacity !== snapshot.maxCapacity ||
     dayOfPrice !== (existing?.dayOfPrice || "") ||
+    salesCloseDate !== (existing?.salesCloseDate || "") ||
+    (!!salesCloseDate && salesCloseTime !== (existing?.salesCloseTime || "23:59")) ||
     type !== snapshot.type || description !== snapshot.description || imageUrl !== snapshot.imageUrl ||
     (venueMode && (
       hostName !== (existing?.hostName ?? defaultHostName) ||
@@ -3481,6 +3528,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       JSON.stringify(teamsRoles) !== JSON.stringify(initialTr)
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
+    (venueMode && (
+      venueWaiverText !== (existing?.venueWaiver?.text || "") ||
+      venueWaiverName !== (existing?.venueWaiver?.venueName || "")
+    )) ||
     patchName !== (existing?.checkInPatch?.name || "") || patchImageUrl !== (existing?.checkInPatch?.imageUrl || null) ||
     priceOptionsLabel !== (existing?.priceOptions?.label || "") ||
     priceOptionsRequired !== (existing?.priceOptions?.required ?? true) ||
@@ -3626,6 +3677,15 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       })(),
       lat: venueLat,
       lng: venueLng,
+      // Venue waiver: players sign it as its own step, before the event
+      // waiver. Version only moves when the text changes, so an unrelated
+      // edit doesn't mark everyone's signature as signed-on-an-old-version.
+      venueWaiver: venueWaiverText.trim() ? {
+        text: venueWaiverText.trim(),
+        venueName: (venueWaiverName.trim() || venueName.trim()) || null,
+        version: existing?.venueWaiver?.text === venueWaiverText.trim() && existing?.venueWaiver?.version ? existing.venueWaiver.version : localDateStr(),
+        isDemo: false,
+      } : null,
       // Only items with a name and a real price are kept — a half-filled
       // row is dropped rather than saved broken (a $0 add-on can't be
       // selected at booking anyway).
@@ -3679,6 +3739,8 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         : null;
     })(),
     maxCapacity: maxCapacity ? parseInt(maxCapacity, 10) : null,
+    salesCloseDate: salesCloseDate || null,
+    salesCloseTime: salesCloseDate ? (salesCloseTime || "23:59") : null,
     type: venueMode ? "MAJOR" : type,
     description: description.trim(),
     imageUrl: imageUrl || null,
@@ -3764,7 +3826,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ["Where", venueMode ? ([venueName, venueCity, venueState].filter(Boolean).join(", ") || "—") : (field?.name || "—")],
     ["Price", isFreeEvent ? "Free" : (displayPrice(price) || "—")],
     ["Capacity", String(maxCapacity || "").trim() ? String(maxCapacity) : "No limit"],
+    ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDate} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
+    ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
     ["Check-in patch", patchImageUrl ? "Yes" : "None"],
   ];
   return (
@@ -4015,6 +4079,28 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
             </p>
           </>
         )}
+        <div className="flex gap-3">
+          <div className="flex-1">
+            <TextField label="Stop selling tickets on (optional)" value={salesCloseDate} onChange={setSalesCloseDate} type="date" />
+          </div>
+          {salesCloseDate && (
+            <div className="flex-1">
+              <TextField label="At" value={salesCloseTime} onChange={setSalesCloseTime} type="time" />
+            </div>
+          )}
+        </div>
+        <p className="text-[11px] mb-3 -mt-2" style={{ ...body, color: salesCutoffIgnored ? T.alert : T.ashDim }}>
+          {!salesCloseDate
+            ? "Leave blank to sell tickets until the event ends."
+            : salesCutoffIgnored
+              ? "That's after the event ends, so it won't change anything — tickets sell until the event ends."
+              : `Sales stop ${salesCloseDate} at ${formatTimeStr(salesCloseTime || "23:59")}, local time. After that nobody can book, including walk-ups at the gate. Team tickets already bought can still be claimed.`}
+        </p>
+        {salesCloseDate && !salesCutoffIgnored && !isFreeEvent && hasDayOfPrice && date && salesCloseDate < date && (
+          <p className="text-[11px] mb-3 -mt-1" style={{ ...body, color: T.alert }}>
+            Sales close before game day, so the day-of price will never apply.
+          </p>
+        )}
         {!isFreeEvent && projectedRevenue && (
           <p className="text-[12px] mb-3 -mt-1" style={{ ...body, color: T.ashDim }}>
             Projected Revenue (Gross): <span style={{ fontWeight: 600, color: T.accent }}>${projectedRevenue}</span> — entry cost × capacity, not a real payment yet
@@ -4224,6 +4310,18 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           </div>
         )}
         <TextField value={waiverText} onChange={setWaiverText} rows={6} placeholder={venueMode ? "Paste or write your event's waiver text here…" : "Paste or write your field's waiver text here…"} />
+
+        {venueMode && (
+          <>
+            <Eyebrow>Venue Waiver (optional)</Eyebrow>
+            <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
+              If the venue you're running at has its own waiver, paste it here. Players sign it as a separate step,
+              titled Venue Waiver, before your event waiver. You can export its signatures from the roster to send to the venue.
+            </p>
+            <TextField label="Venue name on the waiver" value={venueWaiverName} onChange={setVenueWaiverName} placeholder={venueName.trim() || "e.g. Ruskin Airsoft"} />
+            <TextField value={venueWaiverText} onChange={setVenueWaiverText} rows={6} placeholder="Paste or write the venue's waiver text here…" />
+          </>
+        )}
 
         <Eyebrow>Check-In Reward Patch</Eyebrow>
         <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
@@ -4829,7 +4927,7 @@ function alreadyCheckedInMessage(result) {
 }
 
 const guardianLine = (a) =>
-  `${a.waiverSignatureId ? "Guardian has signed waiver" : "Minor"}${a.guardianPlaying === false ? " · parent not playing" : ""}${a.guardianName ? ` — ${a.guardianName}` : ""}${a.guardianPhone ? ` · ${a.guardianPhone}` : ""}${a.needsGuardianOnSite ? " · GUARDIAN MUST BE ON SITE" : ""}${a.fullFaceRequired ? " · FULL FACE REQUIRED" : ""}`;
+  `${a.waiverSignatureId ? "Guardian has signed waiver" : "Minor"}${a.venueWaiverSignatureId || a.venueWaiverSigned ? " · venue waiver signed" : ""}${a.guardianPlaying === false ? " · parent not playing" : ""}${a.guardianName ? ` — ${a.guardianName}` : ""}${a.guardianPhone ? ` · ${a.guardianPhone}` : ""}${a.needsGuardianOnSite ? " · GUARDIAN MUST BE ON SITE" : ""}${a.fullFaceRequired ? " · FULL FACE REQUIRED" : ""}`;
 
 // Youth rules (2026-11-28): pills from the public booking's attendee list
 // (booleans only). GUARDIAN ON SITE = a child in the event's guardian age
@@ -4888,7 +4986,12 @@ function TeamTicketSummary({ event }) {
 }
 
 function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, banPlayer, unbanPlayer, profile, staffMode = false }) {
-  const { signatures, signaturesLoading } = useEventWaivers(event.id, event.hostOwnerId, event.fieldId);
+  const { signatures: allSignatures, signaturesLoading } = useEventWaivers(event.id, event.hostOwnerId, event.fieldId);
+  // The event's own waiver docs drive the list below; a Major's venue
+  // waiver docs (2026-11-28) are exported on their own CSV for the venue.
+  const signatures = allSignatures.filter((s) => !isVenueSig(s));
+  const venueSignatures = allSignatures.filter(isVenueSig);
+  const venueWaiverOn = hasVenueWaiver(event);
   // Who did each check-in: the owner sees staff names; staff see only "you".
   const { staff: fieldStaff } = useFieldStaff(!staffMode && !event.hostOwnerId ? event.fieldId : null);
   const viewerUid = auth.currentUser?.uid || null;
@@ -4903,7 +5006,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
   // Callsign fallback for anyone who signed the waiver but has no booking
   // (a booking stores its own callsign; a signature doesn't).
   const publicCallsigns = usePublicCallsigns(
-    signatures.filter((s) => s.uid && !bookings.some((b) => b.uid === s.uid)).map((s) => s.uid)
+    allSignatures.filter((s) => s.uid && !bookings.some((b) => b.uid === s.uid)).map((s) => s.uid)
   );
   const callsignFor = (uid) => bookings.find((b) => b.uid === uid)?.callsign || publicCallsigns[uid] || "";
   const bannedUids = new Set(banned.map((b) => b.uid));
@@ -5272,15 +5375,19 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
 
         <div className="flex items-center justify-between mb-1">
           <Eyebrow>Waiver Signatures ({signatures.length})</Eyebrow>
-          {signatures.length > 0 && !staffMode && (
+          {allSignatures.length > 0 && !staffMode && (
             <button
+              // One export for everything (scope decision D): the Waiver
+              // column says which document each row is, so the organizer
+              // can filter it to Venue and send that to the venue.
               onClick={() => downloadCsv(
                 `${event.title} - Waiver Signatures.csv`,
-                ["Signed Name", "Callsign", "Signed At", "Waiver Version", "Signed For"],
-                signatures.map((s) => [
+                ["Signed Name", "Callsign", "Signed At", "Waiver", "Waiver Version", "Signed For"],
+                allSignatures.map((s) => [
                   s.signedName,
                   callsignFor(s.uid),
                   s.signedAt?.toDate ? s.signedAt.toDate().toLocaleString() : "",
+                  s.guardianAbsent ? "Not-playing acknowledgement" : isVenueSig(s) ? `Venue${s.venueName ? ` (${s.venueName})` : ""}` : "Event",
                   s.waiverVersion || "",
                   s.guardianAbsent ? `${s.dependentName || "Child"} (parent not playing acknowledgement)` : s.dependentId ? `${s.dependentName || "Child"} (guardian)` : "Self",
                 ])
@@ -5305,6 +5412,16 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
             {/* "Parent not playing" acknowledgements are kept in the CSV, not as extra rows here. */}
             {signatures.filter((s) => !s.guardianAbsent).map((s, i) => renderPersonRow(s.uid || `sig-${i}`, s.signedName, s.signedAt, false, () => setSelectedSignature(s)))}
           </div>
+        )}
+
+        {venueWaiverOn && (
+          <>
+            <Eyebrow>Venue Waiver Signatures ({venueSignatures.length})</Eyebrow>
+            <p className="text-[11px] mb-5" style={{ ...body, color: T.ashFaint }}>
+              Every booking also signs {event.venueWaiver.venueName || event.venueName || "the venue"}'s waiver. They're in the Export CSV above — filter
+              the Waiver column to Venue to send the venue its signatures.
+            </p>
+          </>
         )}
 
         {banned.length > 0 && (
@@ -5335,7 +5452,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
         <ManualCheckInModal
           event={event}
           bookings={bookings}
-          signatures={signatures}
+          signatures={allSignatures}
           onClose={() => setShowManualCheckIn(false)}
         />
       )}
@@ -5381,14 +5498,16 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
 // booking here, the same constraint the scanner itself enforces.
 function SignedWaiverModal({ activity, event, onClose }) {
   const signedAtStr = activity.signedAt?.toDate ? activity.signedAt.toDate().toLocaleString() : "";
-  const versionMismatch = event?.waiver?.version && activity.waiverVersion && event.waiver.version !== activity.waiverVersion;
+  // A venue waiver signature (2026-11-28) shows the venue's text.
+  const shownWaiver = isVenueSig(activity) ? event?.venueWaiver : event?.waiver;
+  const versionMismatch = shownWaiver?.version && activity.waiverVersion && shownWaiver.version !== activity.waiverVersion;
 
   return (
     <div onClick={onClose} className="fixed inset-0 flex items-end" style={{ background: "rgba(0,0,0,0.5)", zIndex: 1600 }}>
       <div onClick={(e) => e.stopPropagation()} className="w-full max-h-[85vh] flex flex-col" style={{ background: T.void, borderTopLeftRadius: 16, borderTopRightRadius: 16 }}>
         <div className="px-5 pt-4 pb-3 flex items-center justify-between" style={{ borderBottom: `1px solid ${T.line}` }}>
           <div>
-            <h2 className="text-[16px] font-semibold" style={{ ...display, color: T.ash }}>Signed Waiver</h2>
+            <h2 className="text-[16px] font-semibold" style={{ ...display, color: T.ash }}>{isVenueSig(activity) ? "Signed Venue Waiver" : "Signed Waiver"}</h2>
             <p className="text-[11px]" style={{ ...body, color: T.ashFaint }}>{event?.title || "an event"}</p>
           </div>
           <button onClick={onClose} className="w-8 h-8 flex items-center justify-center transition-transform duration-100 active:scale-90">
@@ -5423,9 +5542,9 @@ function SignedWaiverModal({ activity, event, onClose }) {
 
           {!event ? (
             <p className="text-[12px]" style={{ ...body, color: T.ashFaint }}>This event no longer exists.</p>
-          ) : event.waiver?.text ? (
+          ) : shownWaiver?.text ? (
             <div className="p-3 text-[12px] whitespace-pre-wrap" style={{ ...body, background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd, color: T.ashDim }}>
-              {event.waiver.text}
+              {shownWaiver.text}
             </div>
           ) : (
             <p className="text-[12px]" style={{ ...body, color: T.ashFaint }}>No waiver text is on file for this event.</p>
@@ -5480,7 +5599,7 @@ function ManualCheckInModal({ event, bookings, signatures, onClose }) {
     }
   };
 
-  const signedUids = new Set(signatures.map((s) => s.uid).filter(Boolean));
+  const signedUids = fullySignedUids(signatures, event);
   const nameByUid = new Map(signatures.filter((s) => s.uid).map((s) => [s.uid, s.signedName]));
   // Searches both callsign and real signed name — a field owner might be
   // handed a real name to look up just as often as a callsign, especially
@@ -5571,7 +5690,12 @@ function ManualCheckInModal({ event, bookings, signatures, onClose }) {
                 </div>
                 {codeResult.waiverSigned !== null && (
                   <div className="text-[11px] mt-0.5" style={{ ...body, color: codeResult.waiverSigned ? T.good : T.alert }}>
-                    {codeResult.waiverSigned ? "✓ Waiver signed" : "⚠ No waiver signature found"}
+                    {codeResult.waiverSigned ? (codeResult.venueWaiverSigned != null ? "✓ Event waiver signed" : "✓ Waiver signed") : (codeResult.venueWaiverSigned != null ? "⚠ No event waiver signature found" : "⚠ No waiver signature found")}
+                  </div>
+                )}
+                {codeResult.venueWaiverSigned != null && (
+                  <div className="text-[11px] mt-0.5" style={{ ...body, color: codeResult.venueWaiverSigned ? T.good : T.alert }}>
+                    {codeResult.venueWaiverSigned ? "✓ Venue waiver signed" : "⚠ No venue waiver signature found"}
                   </div>
                 )}
                 {(codeResult.attendees || []).map((a) => (
@@ -5641,7 +5765,7 @@ function ManualCheckInModal({ event, bookings, signatures, onClose }) {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <div className="text-[11px]" style={{ ...body, color: signedUids.has(b.uid) ? T.good : T.alert }}>
-                    {signedUids.has(b.uid) ? "✓ Waiver signed" : "⚠ No waiver signature found"}
+                    {signedUids.has(b.uid) ? (hasVenueWaiver(event) && event.waiver ? "✓ Both waivers signed" : "✓ Waiver signed") : (hasVenueWaiver(event) && event.waiver ? "⚠ Missing a waiver signature" : "⚠ No waiver signature found")}
                   </div>
                   {b.paid && (
                     <div className="text-[11px]" style={{ ...body, color: T.accent }}>
