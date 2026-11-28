@@ -19,6 +19,7 @@ import { db, storage, functions, auth } from "./lib/firebase";
 import { FIELD_RULE_TYPES, MAX_ACTIVE_FIELD_PATCHES, describeRules, loadFieldCheckins, loadHolders, patchProgressRows, patchDocRef } from "./patchProgress";
 import { httpsCallable } from "firebase/functions";
 import { MAJOR_APP } from "./appMode";
+import { normalizePackingList, parsePackingText, packingCounts, packingSignature, newPackingId, PACKING_LIMITS, hasPackingList, packingProgress, packingAttendeeKeys } from "./lib/packingList";
 import { collection, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 
@@ -3327,10 +3328,11 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
 // typed in (or copied from an Atlas field) and lives on the event itself.
 // The mode is fixed for an event's life — isMajor/fieldId/hostOwnerId are
 // immutable in the Firestore rules.
-function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", payoutsEnabled, existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields }) {
+function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields }) {
   // Step-by-step layout (2026-11 redesign). Every field still lives in this
   // one component's state, so moving between steps never loses anything.
-  const EDIT_STEPS = ["Basics", "Tickets", "Details", "Review"];
+  // Majors get a Packing List step (2026-11-28) before Review.
+  const EDIT_STEPS = venueMode ? ["Basics", "Tickets", "Details", "Packing", "Review"] : ["Basics", "Tickets", "Details", "Review"];
   const [step, setStep] = useState(0);
   const editorScrollRef = useRef(null);
   useEffect(() => { if (editorScrollRef.current) editorScrollRef.current.scrollTop = 0; }, [step]);
@@ -3427,6 +3429,13 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [description, setDescription] = useState(existing?.description || "");
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl || null);
   const [waiverText, setWaiverText] = useState(existing?.waiver?.text || "");
+  // Packing List (Majors, 2026-11-28). Edited as sections of rows; saved
+  // through normalizePackingList, so blank rows just disappear.
+  const [packingSections, setPackingSections] = useState(() => (existing?.packingList?.sections || []).map((s) => ({
+    id: s.id, title: s.title || "", items: (s.items || []).map((i) => ({ id: i.id, label: i.label || "", required: !!i.required, qty: i.qty || "", note: i.note || "" })),
+  })));
+  const packingNormalized = normalizePackingList({ sections: packingSections });
+  const packingChanged = packingSignature(packingNormalized) !== packingSignature(existing?.packingList);
   // Venue waiver (Majors, 2026-11-28): optional second waiver from the venue.
   const [venueWaiverText, setVenueWaiverText] = useState(existing?.venueWaiver?.text || "");
   const [venueWaiverName, setVenueWaiverName] = useState(existing?.venueWaiver?.venueName || "");
@@ -3528,6 +3537,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       JSON.stringify(teamsRoles) !== JSON.stringify(initialTr)
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
+    (venueMode && packingChanged) ||
     (venueMode && (
       venueWaiverText !== (existing?.venueWaiver?.text || "") ||
       venueWaiverName !== (existing?.venueWaiver?.venueName || "")
@@ -3677,6 +3687,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       })(),
       lat: venueLat,
       lng: venueLng,
+      // Packing List: the version only moves on a real content change, which
+      // is what triggers the "Packing List updated" email to booked players.
+      packingList: packingNormalized
+        ? { version: !packingChanged && existing?.packingList?.version ? existing.packingList.version : new Date().toISOString(), sections: packingNormalized.sections }
+        : null,
       // Venue waiver: players sign it as its own step, before the event
       // waiver. Version only moves when the text changes, so an unrelated
       // edit doesn't mark everyone's signature as signed-on-an-old-version.
@@ -3819,7 +3834,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     }
   };
 
-  const stepTitles = ["The basics", "Tickets & capacity", "Details & waiver", "Review & publish"];
+  const stepTitles = venueMode
+    ? ["The basics", "Tickets & capacity", "Details & waiver", "Packing list", "Review & publish"]
+    : ["The basics", "Tickets & capacity", "Details & waiver", "Review & publish"];
   const summaryRows = [
     ["Name", title || "—"],
     ["When", [date || "No date", endDate ? `– ${endDate}` : null, startTime ? `· ${formatTimeStr(startTime)}` : null].filter(Boolean).join(" ")],
@@ -3828,6 +3845,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ["Capacity", String(maxCapacity || "").trim() ? String(maxCapacity) : "No limit"],
     ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDate} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
+    ...(venueMode ? [["Packing list", packingNormalized ? (() => { const n = packingCounts(packingNormalized); return `${n.required} required · ${n.optional} optional`; })() : "None"]] : []),
     ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
     ["Check-in patch", patchImageUrl ? "Yes" : "None"],
   ];
@@ -4364,7 +4382,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
 
         </>)}
 
-        {step === 3 && (
+        {EDIT_STEPS[step] === "Packing" && (
+          <PackingListEditor sections={packingSections} onChange={setPackingSections} ownerUid={ownerUid} savedLists={savedPackingLists} />
+        )}
+
+        {EDIT_STEPS[step] === "Review" && (
           <div className="mb-4" style={{ background: T.panel, border: `1px solid ${T.line}`, borderRadius: T.rCard, padding: "2px 14px" }}>
             {summaryRows.map(([k, v], i) => (
               <div key={k} className="flex items-center justify-between gap-3" style={{ minHeight: 48, borderTop: i ? `1px solid ${T.line}` : "none" }}>
@@ -4394,6 +4416,232 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       )}
     </div>
     </div>
+  );
+}
+
+/* ---------- Packing List editor (Majors, 2026-11-28) ---------- */
+// Sections of items, each Required/Optional with an optional quantity and
+// note. Paste import (one item per line, "Section:" headers, trailing * =
+// required). Saved lists live on the organizer's own owners/{uid} doc
+// (savedPackingLists, max 20), so a series can reuse last event's list.
+const MAX_SAVED_PACKING_LISTS = 20;
+function PackingListEditor({ sections, onChange, ownerUid, savedLists }) {
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [saveName, setSaveName] = useState("");
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [pendingUse, setPendingUse] = useState(null); // saved list waiting on "replace?" confirm
+  const [manage, setManage] = useState(false);
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash };
+  const itemCount = sections.reduce((n, s) => n + s.items.length, 0);
+  const counts = packingCounts(normalizePackingList({ sections }));
+
+  const setSection = (si, patch) => onChange(sections.map((s, i) => (i === si ? { ...s, ...patch } : s)));
+  const setItem = (si, ii, patch) => setSection(si, { items: sections[si].items.map((it, j) => (j === ii ? { ...it, ...patch } : it)) });
+  const addItem = (si) => setSection(si, { items: [...sections[si].items, { id: newPackingId(), label: "", required: true, qty: "", note: "" }] });
+  const removeItem = (si, ii) => setSection(si, { items: sections[si].items.filter((_, j) => j !== ii) });
+  const addSection = () => onChange([...sections, { id: newPackingId(), title: "", items: [{ id: newPackingId(), label: "", required: true, qty: "", note: "" }] }]);
+  const removeSection = (si) => onChange(sections.filter((_, i) => i !== si));
+  const moveSection = (si, d) => {
+    const j = si + d;
+    if (j < 0 || j >= sections.length) return;
+    const next = [...sections];
+    [next[si], next[j]] = [next[j], next[si]];
+    onChange(next);
+  };
+  const toRows = (list) => (list?.sections || []).map((s) => ({
+    id: newPackingId(), title: s.title || "",
+    items: (s.items || []).map((i) => ({ id: newPackingId(), label: i.label || "", required: !!i.required, qty: i.qty || "", note: i.note || "" })),
+  }));
+
+  const importPaste = () => {
+    const parsed = parsePackingText(pasteText);
+    if (!parsed) { setMsg("Nothing to add — put one item per line."); return; }
+    onChange([...sections, ...toRows(parsed)]);
+    setPasteText("");
+    setPasteOpen(false);
+    setMsg(`Added ${parsed.sections.reduce((n, s) => n + s.items.length, 0)} items.`);
+  };
+  const useSaved = (saved) => {
+    // Fresh ids: a reused list is a new list for this event.
+    onChange(toRows(saved));
+    setPendingUse(null);
+    setMsg(`Loaded "${saved.name}".`);
+  };
+  const writeSaved = async (next) => {
+    setBusy(true);
+    setMsg("");
+    try {
+      await updateDoc(doc(db, "owners", ownerUid), { savedPackingLists: next });
+      return true;
+    } catch (err) {
+      console.error("save packing list failed:", err);
+      setMsg("Couldn't save — try again.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveCurrent = async () => {
+    const list = normalizePackingList({ sections });
+    const name = saveName.trim().slice(0, 60);
+    if (!list || !name) return;
+    const others = savedLists.filter((s) => s.name !== name);
+    if (others.length >= MAX_SAVED_PACKING_LISTS) { setMsg(`You can keep up to ${MAX_SAVED_PACKING_LISTS} saved lists — delete one first.`); return; }
+    const ok = await writeSaved([...others, { id: newPackingId(), name, sections: list.sections, savedAt: new Date().toISOString() }]);
+    if (ok) { setSaveOpen(false); setSaveName(""); setMsg(savedLists.some((s) => s.name === name) ? `Updated "${name}".` : `Saved "${name}" for your next event.`); }
+  };
+  const deleteSaved = async (saved) => {
+    const ok = await writeSaved(savedLists.filter((s) => s !== saved));
+    if (ok) setMsg(`Deleted "${saved.name}".`);
+  };
+
+  return (
+    <>
+      <p className="text-[12px] mb-4 -mt-2" style={{ ...body, color: T.ashDim }}>
+        What every player needs to bring. It's public on the event page, emailed with each booking, and each player ticks it off in the app — one list per person,
+        children included. Leave it empty if you don't need one. Edits after people book email them the update.
+      </p>
+
+      {savedLists.length > 0 && (
+        <>
+          <div className="flex items-center justify-between">
+            <Eyebrow>Your saved lists</Eyebrow>
+            <button onClick={() => setManage((v) => !v)} className="text-[11px] font-semibold mb-2" style={{ ...body, color: T.accent }}>{manage ? "Done" : "Manage"}</button>
+          </div>
+          <div className="flex flex-wrap gap-2 mb-3">
+            {savedLists.map((s, i) => (
+              <span key={s.id || i} className="inline-flex items-center gap-1">
+                <button
+                  onClick={() => (manage ? null : itemCount > 0 ? setPendingUse(s) : useSaved(s))}
+                  disabled={busy}
+                  className="px-3 py-1.5 text-[12px] font-medium transition-transform duration-100 active:scale-95"
+                  style={{ ...body, border: `1px solid ${T.line}`, color: T.ashDim, borderRadius: 999 }}
+                >
+                  {s.name}
+                </button>
+                {manage && (
+                  <button onClick={() => deleteSaved(s)} disabled={busy} aria-label={`Delete ${s.name}`} className="w-7 h-7 flex items-center justify-center">
+                    <Trash2 size={13} color={T.alert} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+          {pendingUse && (
+            <div className="p-3 mb-3 flex items-center justify-between gap-2" style={{ background: T.panelAlt, borderRadius: 6 }}>
+              <span className="text-[12px]" style={{ ...body, color: T.ash }}>Replace this event's list with "{pendingUse.name}"?</span>
+              <span className="flex gap-2 flex-shrink-0">
+                <button onClick={() => setPendingUse(null)} className="text-[12px] font-semibold" style={{ ...body, color: T.ashDim }}>Cancel</button>
+                <button onClick={() => useSaved(pendingUse)} className="text-[12px] font-semibold" style={{ ...body, color: T.accent }}>Replace</button>
+              </span>
+            </div>
+          )}
+        </>
+      )}
+
+      {sections.map((s, si) => (
+        <div key={s.id} className="mb-4 p-3" style={{ background: T.panel, border: `1px solid ${T.line}`, borderRadius: T.rCard }}>
+          <div className="flex items-center gap-2 mb-2">
+            <input
+              value={s.title}
+              onChange={(e) => setSection(si, { title: e.target.value })}
+              placeholder="Section (e.g. Sleep, Hydration) — optional"
+              maxLength={PACKING_LIMITS.title}
+              className="flex-1 min-w-0 px-3 py-2 text-[13px] font-semibold outline-none"
+              style={inputStyle}
+            />
+            <button onClick={() => moveSection(si, -1)} disabled={si === 0} aria-label="Move section up" className="w-8 h-8 flex items-center justify-center" style={{ opacity: si === 0 ? 0.3 : 1 }}>
+              <ChevronLeft size={15} color={T.ashDim} style={{ transform: "rotate(90deg)" }} />
+            </button>
+            <button onClick={() => moveSection(si, 1)} disabled={si === sections.length - 1} aria-label="Move section down" className="w-8 h-8 flex items-center justify-center" style={{ opacity: si === sections.length - 1 ? 0.3 : 1 }}>
+              <ChevronRight size={15} color={T.ashDim} style={{ transform: "rotate(90deg)" }} />
+            </button>
+            <button onClick={() => removeSection(si)} aria-label="Remove section" className="w-8 h-8 flex items-center justify-center">
+              <Trash2 size={14} color={T.alert} />
+            </button>
+          </div>
+          {s.items.map((it, ii) => (
+            <div key={it.id} className="py-2" style={{ borderTop: `1px solid ${T.line}` }}>
+              <div className="flex items-center gap-2">
+                <input
+                  value={it.label}
+                  onChange={(e) => setItem(si, ii, { label: e.target.value })}
+                  placeholder="Item (e.g. Spare socks)"
+                  maxLength={PACKING_LIMITS.label}
+                  className="flex-1 min-w-0 px-3 py-2 text-[13px] outline-none"
+                  style={inputStyle}
+                />
+                <button
+                  onClick={() => setItem(si, ii, { required: !it.required })}
+                  className="px-2.5 py-1.5 text-[10px] font-semibold uppercase flex-shrink-0"
+                  style={{ ...mono, letterSpacing: "0.04em", borderRadius: 999, border: `1px solid ${it.required ? T.accent : T.line}`, color: it.required ? T.accent : T.ashFaint, minWidth: 82 }}
+                >
+                  {it.required ? "Required" : "Optional"}
+                </button>
+                <button onClick={() => removeItem(si, ii)} aria-label="Remove item" className="w-8 h-8 flex items-center justify-center flex-shrink-0">
+                  <X size={14} color={T.ashDim} />
+                </button>
+              </div>
+              <div className="flex gap-2 mt-1.5">
+                <input value={it.qty} onChange={(e) => setItem(si, ii, { qty: e.target.value })} placeholder="Qty (e.g. 2 pairs)" maxLength={PACKING_LIMITS.qty}
+                  className="min-w-0 px-3 py-1.5 text-[12px] outline-none" style={{ ...inputStyle, width: "34%" }} />
+                <input value={it.note} onChange={(e) => setItem(si, ii, { note: e.target.value })} placeholder="Note (optional)" maxLength={PACKING_LIMITS.note}
+                  className="flex-1 min-w-0 px-3 py-1.5 text-[12px] outline-none" style={inputStyle} />
+              </div>
+            </div>
+          ))}
+          <button onClick={() => addItem(si)} className="mt-1 text-[12px] font-semibold flex items-center gap-1" style={{ ...body, color: T.accent }}>
+            <Plus size={13} /> Add item
+          </button>
+        </div>
+      ))}
+
+      <div className="flex flex-wrap gap-2 mb-3">
+        <button onClick={addSection} className="px-3 py-2 text-[12px] font-semibold flex items-center gap-1" style={{ ...body, border: `1px solid ${T.line}`, borderRadius: 999, color: T.ash }}>
+          <Plus size={13} /> {sections.length ? "Add section" : "Start a list"}
+        </button>
+        <button onClick={() => setPasteOpen((v) => !v)} className="px-3 py-2 text-[12px] font-semibold" style={{ ...body, border: `1px solid ${T.line}`, borderRadius: 999, color: T.ash }}>
+          Paste a list
+        </button>
+        {itemCount > 0 && (
+          <button onClick={() => setSaveOpen((v) => !v)} className="px-3 py-2 text-[12px] font-semibold" style={{ ...body, border: `1px solid ${T.line}`, borderRadius: 999, color: T.ash }}>
+            Save for reuse
+          </button>
+        )}
+      </div>
+
+      {pasteOpen && (
+        <div className="mb-3">
+          <TextField
+            value={pasteText}
+            onChange={setPasteText}
+            rows={7}
+            placeholder={"One item per line. A line ending in \":\" starts a section. End an item with * for required.\n\nSleep:\nSleeping bag *\nPillow\n\nHydration:\n3L water *"}
+          />
+          <button onClick={importPaste} className="px-4 py-2 text-[12px] font-semibold -mt-1" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: 999 }}>
+            Add these items
+          </button>
+        </div>
+      )}
+
+      {saveOpen && (
+        <div className="mb-3">
+          <TextField label="Name this list" value={saveName} onChange={setSaveName} placeholder="e.g. 48-hour milsim kit" />
+          <p className="text-[11px] -mt-2 mb-2" style={{ ...body, color: T.ashFaint }}>Saved to your organizer account. Using the same name updates that saved list.</p>
+          <button onClick={saveCurrent} disabled={busy || !saveName.trim()} className="px-4 py-2 text-[12px] font-semibold" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: 999, opacity: busy || !saveName.trim() ? 0.5 : 1 }}>
+            {busy ? "Saving…" : "Save list"}
+          </button>
+        </div>
+      )}
+
+      {msg && <p className="text-[12px] mb-3" style={{ ...body, color: T.ashDim }}>{msg}</p>}
+      {itemCount > 0 && (
+        <p className="text-[11px] mb-4" style={{ ...body, color: T.ashFaint }}>{counts.required} required · {counts.optional} optional</p>
+      )}
+    </>
   );
 }
 
@@ -4992,6 +5240,18 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
   const signatures = allSignatures.filter((s) => !isVenueSig(s));
   const venueSignatures = allSignatures.filter(isVenueSig);
   const venueWaiverOn = hasVenueWaiver(event);
+  // Packing List (2026-11-28): players' own ticks, read-only here. The
+  // game-day check is a staff job, coming with staff logins.
+  const packingOn = !!event.isMajor && hasPackingList(event);
+  const [packingByUid, setPackingByUid] = useState({});
+  useEffect(() => {
+    if (!packingOn) { setPackingByUid({}); return undefined; }
+    return onSnapshot(
+      collection(db, "events", event.id, "packing"),
+      (snap) => setPackingByUid(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))),
+      (err) => console.error("packing roster read failed:", err)
+    );
+  }, [event.id, packingOn]);
   // Who did each check-in: the owner sees staff names; staff see only "you".
   const { staff: fieldStaff } = useFieldStaff(!staffMode && !event.hostOwnerId ? event.fieldId : null);
   const viewerUid = auth.currentUser?.uid || null;
@@ -5138,6 +5398,25 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                 FULL FACE
               </span>
             )}
+            {packingOn && matchingBooking && (() => {
+              // Self-reported, summed over everyone on the booking.
+              const kidIds = (attendeeDetails[uid] || []).map((a) => a.dependentId || a.id);
+              const ticks = packingByUid[uid]?.attendees || {};
+              let done = 0;
+              let total = 0;
+              for (const key of packingAttendeeKeys(matchingBooking, kidIds)) {
+                const p = packingProgress(event.packingList, ticks[key]);
+                done += p.reqDone;
+                total += p.reqTotal;
+              }
+              if (!total) return null;
+              const all = done === total;
+              return (
+                <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: all ? T.good : T.ashDim, border: `1px solid ${all ? T.good : T.line}`, borderRadius: T.rPill }} title="Required items the player has ticked off">
+                  {all ? "PACKED" : `PACKED ${done}/${total}`}
+                </span>
+              );
+            })()}
             {matchingBooking?.selectedChoiceLabel && (
               <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.ashDim, border: `1px solid ${T.line}`, borderRadius: T.rPill }}>
                 {matchingBooking.selectedChoiceLabel}
@@ -8726,6 +9005,7 @@ export default function App() {
         ownerUid={user.uid}
         defaultHostName={profile.organizerName || (allMyEvents || []).find((e) => e.isMajor && e.hostName)?.hostName || profile.name || ""}
         payoutsEnabled={!!profile.payoutsEnabled}
+        savedPackingLists={Array.isArray(profile.savedPackingLists) ? profile.savedPackingLists : []}
         existing={editingEvent}
         onBack={closeOverlay}
         createEvent={createEvent}
