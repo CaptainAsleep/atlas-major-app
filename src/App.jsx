@@ -3318,6 +3318,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [venueCity, setVenueCity] = useState(existing?.venueCity || "");
   const [venueState, setVenueState] = useState(existing?.venueState || "");
   const [minimumAge, setMinimumAge] = useState(existing?.minimumAge != null ? String(existing.minimumAge) : "");
+  // Youth rules (2026-11-28): optional "with a legal guardian" age band and
+  // full-face age. Enforced server-side (functions/youthRules.js).
+  const [minAgeWithGuardian, setMinAgeWithGuardian] = useState(existing?.minAgeWithGuardian != null ? String(existing.minAgeWithGuardian) : "");
+  const [fullFaceUnderAge, setFullFaceUnderAge] = useState(existing?.fullFaceUnderAge != null ? String(existing.fullFaceUnderAge) : "");
   const [venueLat, setVenueLat] = useState(typeof existing?.lat === "number" ? existing.lat : null);
   const [venueLng, setVenueLng] = useState(typeof existing?.lng === "number" ? existing.lng : null);
   const [prefillFrom, setPrefillFrom] = useState(null);
@@ -3468,6 +3472,8 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       venueName !== (existing?.venueName || "") || address !== (existing?.address || "") ||
       venueCity !== (existing?.venueCity || "") || venueState !== (existing?.venueState || "") ||
       minimumAge !== (existing?.minimumAge != null ? String(existing.minimumAge) : "") ||
+      minAgeWithGuardian !== (existing?.minAgeWithGuardian != null ? String(existing.minAgeWithGuardian) : "") ||
+      fullFaceUnderAge !== (existing?.fullFaceUnderAge != null ? String(existing.fullFaceUnderAge) : "") ||
       venueLat !== (typeof existing?.lat === "number" ? existing.lat : null) ||
       venueLng !== (typeof existing?.lng === "number" ? existing.lng : null) ||
       JSON.stringify(addons) !== JSON.stringify(toAddonRows(existing?.rentals)) ||
@@ -3609,6 +3615,15 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       venueCity: venueCity.trim(),
       venueState,
       minimumAge: minimumAge.trim() && Number.isFinite(parseInt(minimumAge, 10)) ? parseInt(minimumAge, 10) : null,
+      minAgeWithGuardian: (() => {
+        const min = parseInt(minimumAge, 10);
+        const g = parseInt(minAgeWithGuardian, 10);
+        return Number.isInteger(min) && min > 0 && Number.isInteger(g) && g > 0 && g < min ? g : null;
+      })(),
+      fullFaceUnderAge: (() => {
+        const f = parseInt(fullFaceUnderAge, 10);
+        return Number.isInteger(f) && f > 0 && f <= 18 ? f : null;
+      })(),
       lat: venueLat,
       lng: venueLng,
       // Only items with a name and a real price are kept — a half-filled
@@ -3949,6 +3964,19 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
               </div>
             </div>
             <TextField label="Minimum Age (optional)" value={minimumAge} onChange={setMinimumAge} placeholder="e.g. 18" type="number" />
+            <TextField label="Younger players with a legal guardian, from age (optional)" value={minAgeWithGuardian} onChange={setMinAgeWithGuardian} placeholder="e.g. 12" type="number" />
+            <p className="text-[11px] -mt-2 mb-4" style={{ ...body, color: parseInt(minAgeWithGuardian, 10) > 0 && !(parseInt(minAgeWithGuardian, 10) < parseInt(minimumAge, 10)) ? T.alert : T.ashFaint }}>
+              {parseInt(minAgeWithGuardian, 10) > 0 && !(parseInt(minAgeWithGuardian, 10) < parseInt(minimumAge, 10))
+                ? "Set a minimum age above this one first, or this won't apply."
+                : "Players from this age up to your minimum age can play only with their legal guardian on site. Your roster flags them."}
+            </p>
+            <label className="flex items-center gap-2 mb-2 text-[13px] font-medium" style={{ ...body, color: T.ash }}>
+              <input type="checkbox" checked={fullFaceUnderAge !== ""} onChange={(e) => setFullFaceUnderAge(e.target.checked ? "18" : "")} />
+              Full face protection required for younger players
+            </label>
+            {fullFaceUnderAge !== "" && (
+              <TextField label="Required under age" value={fullFaceUnderAge} onChange={setFullFaceUnderAge} placeholder="18" type="number" />
+            )}
           </>
         )}
 
@@ -4801,7 +4829,15 @@ function alreadyCheckedInMessage(result) {
 }
 
 const guardianLine = (a) =>
-  `${a.waiverSignatureId ? "Guardian has signed waiver" : "Minor"}${a.guardianPlaying === false ? " · parent not playing" : ""}${a.guardianName ? ` — ${a.guardianName}` : ""}${a.guardianPhone ? ` · ${a.guardianPhone}` : ""}`;
+  `${a.waiverSignatureId ? "Guardian has signed waiver" : "Minor"}${a.guardianPlaying === false ? " · parent not playing" : ""}${a.guardianName ? ` — ${a.guardianName}` : ""}${a.guardianPhone ? ` · ${a.guardianPhone}` : ""}${a.needsGuardianOnSite ? " · GUARDIAN MUST BE ON SITE" : ""}${a.fullFaceRequired ? " · FULL FACE REQUIRED" : ""}`;
+
+// Youth rules (2026-11-28): pills from the public booking's attendee list
+// (booleans only). GUARDIAN ON SITE = a child in the event's guardian age
+// band; FULL FACE = a child under the event's full-face age.
+function youthPillFlags(booking) {
+  const kids = Array.isArray(booking?.attendees) ? booking.attendees.filter((a) => a?.kind === "minor") : [];
+  return { guardian: kids.some((a) => a.guardianOnSite), fullFace: kids.some((a) => a.fullFace) };
+}
 
 /* ---------- Roster ---------- */
 // staffMode (Field Staff Logins, 2026-10-27): the same roster for field
@@ -4987,6 +5023,16 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
             ) : (matchingBooking?.attendeeCount || 1) > 1 && (
               <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.ashDim, border: `1px solid ${T.line}`, borderRadius: T.rPill }}>
                 PARTY OF {matchingBooking.attendeeCount}
+              </span>
+            )}
+            {youthPillFlags(matchingBooking).guardian && (
+              <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.alert, border: `1px solid ${T.alert}`, borderRadius: T.rPill }}>
+                GUARDIAN ON SITE
+              </span>
+            )}
+            {youthPillFlags(matchingBooking).fullFace && (
+              <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.alert, border: `1px solid ${T.alert}`, borderRadius: T.rPill }}>
+                FULL FACE
               </span>
             )}
             {matchingBooking?.selectedChoiceLabel && (
@@ -5606,6 +5652,11 @@ function ManualCheckInModal({ event, bookings, signatures, onClose }) {
                 {b.guardianPlaying === false && Array.isArray(b.attendees) && (
                   <div className="text-[11px] mt-1" style={{ ...body, color: T.ashDim }}>
                     For {b.attendees.filter((a) => a?.kind === "minor").map((a) => a.callsign || "Child").join(", ")} · parent not playing
+                  </div>
+                )}
+                {(youthPillFlags(b).guardian || youthPillFlags(b).fullFace) && (
+                  <div className="text-[11px] font-semibold mt-1" style={{ ...mono, color: T.alert }}>
+                    {[youthPillFlags(b).guardian && "GUARDIAN ON SITE", youthPillFlags(b).fullFace && "FULL FACE"].filter(Boolean).join(" · ")}
                   </div>
                 )}
                 {feedback?.uid === b.uid && (
