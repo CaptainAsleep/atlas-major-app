@@ -3332,7 +3332,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   // Step-by-step layout (2026-11 redesign). Every field still lives in this
   // one component's state, so moving between steps never loses anything.
   // Majors get a Packing List step (2026-11-28) before Review.
-  const EDIT_STEPS = venueMode ? ["Basics", "Tickets", "Details", "Packing", "Review"] : ["Basics", "Tickets", "Details", "Review"];
+  // Majors get their own Teams step (teams, roles, other questions,
+  // add-ons — moved off Tickets 2026-11-28) and a Packing List step.
+  const EDIT_STEPS = venueMode ? ["Basics", "Tickets", "Teams", "Details", "Packing", "Review"] : ["Basics", "Tickets", "Details", "Review"];
   const [step, setStep] = useState(0);
   const editorScrollRef = useRef(null);
   useEffect(() => { if (editorScrollRef.current) editorScrollRef.current.scrollTop = 0; }, [step]);
@@ -3421,6 +3423,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   // Rough editor-side check (no time zone math needed: both are the event's
   // wall clock). The real rule is salesCutoffMs in the player app/functions.
   const salesLastDay = endDate || date;
+  // "Sat, Nov 28, 2026" — parsed as a local date (no UTC shift).
+  const salesCloseDateLabel = /^\d{4}-\d{2}-\d{2}$/.test(salesCloseDate)
+    ? new Date(`${salesCloseDate}T00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" })
+    : salesCloseDate;
   const salesCutoffIgnored = !!salesCloseDate && !!salesLastDay && (
     salesCloseDate > salesLastDay
     || (salesCloseDate === salesLastDay && /^\d{2}:\d{2}$/.test(endTime || "") && (salesCloseTime || "23:59") >= endTime)
@@ -3835,7 +3841,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   };
 
   const stepTitles = venueMode
-    ? ["The basics", "Tickets & capacity", "Details & waiver", "Packing list", "Review & publish"]
+    ? ["The basics", "Tickets & capacity", "Teams, roles & add-ons", "Details & waiver", "Packing list", "Review & publish"]
     : ["The basics", "Tickets & capacity", "Details & waiver", "Review & publish"];
   const summaryRows = [
     ["Name", title || "—"],
@@ -3843,7 +3849,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ["Where", venueMode ? ([venueName, venueCity, venueState].filter(Boolean).join(", ") || "—") : (field?.name || "—")],
     ["Price", isFreeEvent ? "Free" : (displayPrice(price) || "—")],
     ["Capacity", String(maxCapacity || "").trim() ? String(maxCapacity) : "No limit"],
-    ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDate} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
+    ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDateLabel} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
     ...(venueMode ? [["Packing list", packingNormalized ? (() => { const n = packingCounts(packingNormalized); return `${n.required} required · ${n.optional} optional`; })() : "None"]] : []),
     ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
@@ -3879,7 +3885,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       <div className="px-5 pt-4" style={{ maxWidth: "100%" }}>
         <div className="text-[32px] font-bold uppercase leading-none mb-5" style={{ ...cond, color: T.ash }}>{stepTitles[step]}</div>
 
-        {step === 0 && (<>
+        {EDIT_STEPS[step] === "Basics" && (<>
         <Eyebrow>Event Banner</Eyebrow>
         <input ref={bannerInputRef} type="file" accept="image/*" onChange={handleBannerSelected} className="hidden" />
         <button
@@ -4064,7 +4070,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
 
         </>)}
 
-        {step === 1 && (<>
+        {EDIT_STEPS[step] === "Tickets" && (<>
         <Eyebrow>Pricing & Capacity</Eyebrow>
         <label className="flex items-center gap-2 mb-3 text-[12px]" style={{ ...body, color: T.ashDim }}>
           <input type="checkbox" checked={isFreeEvent} onChange={(e) => toggleFreeEvent(e.target.checked)} />
@@ -4097,22 +4103,29 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
             </p>
           </>
         )}
-        <div className="flex gap-3">
-          <div className="flex-1">
-            <TextField label="Stop selling tickets on (optional)" value={salesCloseDate} onChange={setSalesCloseDate} type="date" />
-          </div>
+        {/* One short heading, then a Date/Time pair like the event's own
+            date and start time — a long field label wrapped to two lines
+            and knocked the two boxes out of line on phones. */}
+        <div className="flex items-baseline justify-between">
+          <div className="text-[10px] font-semibold uppercase mb-2" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Stop selling tickets (optional)</div>
           {salesCloseDate && (
-            <div className="flex-1">
-              <TextField label="At" value={salesCloseTime} onChange={setSalesCloseTime} type="time" />
-            </div>
+            <button onClick={() => setSalesCloseDate("")} className="text-[11px] font-semibold mb-2" style={{ ...body, color: T.accent }}>Clear</button>
           )}
+        </div>
+        <div className="flex gap-3">
+          <div className="flex-1 min-w-0">
+            <TextField label="Date" value={salesCloseDate} onChange={setSalesCloseDate} type="date" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <TextField label="Time" value={salesCloseTime} onChange={setSalesCloseTime} type="time" />
+          </div>
         </div>
         <p className="text-[11px] mb-3 -mt-2" style={{ ...body, color: salesCutoffIgnored ? T.alert : T.ashDim }}>
           {!salesCloseDate
-            ? "Leave blank to sell tickets until the event ends."
+            ? "Leave the date blank to sell tickets until the event ends. The time defaults to 11:59 PM."
             : salesCutoffIgnored
               ? "That's after the event ends, so it won't change anything — tickets sell until the event ends."
-              : `Sales stop ${salesCloseDate} at ${formatTimeStr(salesCloseTime || "23:59")}, local time. After that nobody can book, including walk-ups at the gate. Team tickets already bought can still be claimed.`}
+              : `Sales stop ${salesCloseDateLabel} at ${formatTimeStr(salesCloseTime || "23:59")}, local time. After that nobody can book, including walk-ups at the gate. Team tickets already bought can still be claimed.`}
         </p>
         {salesCloseDate && !salesCutoffIgnored && !isFreeEvent && hasDayOfPrice && date && salesCloseDate < date && (
           <p className="text-[11px] mb-3 -mt-1" style={{ ...body, color: T.alert }}>
@@ -4182,6 +4195,43 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           );
         })()}
 
+        {!venueMode && (
+        <>
+        <div className="mb-2 flex items-center justify-between">
+          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Price Options</label>
+          <button onClick={addPriceChoice} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Choice</button>
+        </div>
+        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
+          For events where the real price depends on what a player picks — weapon class, BB weight, that kind of thing. Leave empty for a normal flat-price (or free) event.
+        </p>
+        {priceOptionsChoices.length > 0 && (
+          <>
+            <TextField label="What are players choosing?" value={priceOptionsLabel} onChange={setPriceOptionsLabel} placeholder="e.g. Choose your class, BB Weight" />
+            <label className="flex items-center gap-2 mb-3 text-[12px]" style={{ ...body, color: T.ashDim }}>
+              <input type="checkbox" checked={priceOptionsRequired} onChange={(e) => setPriceOptionsRequired(e.target.checked)} />
+              Players must choose one to book (uncheck for an optional add-on instead)
+            </label>
+          </>
+        )}
+        {priceOptionsChoices.map((c, i) => (
+          <div key={c.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
+            <div className="flex gap-2">
+              <input value={c.label} onChange={(e) => updatePriceChoice(i, "label", e.target.value)} placeholder="e.g. AR, LMG, .25g BBs"
+                className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              <input value={c.price} onChange={(e) => updatePriceChoice(i, "price", e.target.value)} placeholder="$20"
+                className="w-20 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              <button onClick={() => removePriceChoice(i)} className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                <Trash2 size={14} color={T.alert} />
+              </button>
+            </div>
+          </div>
+        ))}
+        </>
+        )}
+
+        </>)}
+
+        {EDIT_STEPS[step] === "Teams" && (<>
         {venueMode && (
         <>
         <TeamsRolesEditor tr={teamsRoles} setTr={setTeamsRoles} lockedIds={lockedIds} />
@@ -4267,44 +4317,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         ))}
         </>
         )}
-
-        {!venueMode && (
-        <>
-        <div className="mb-2 flex items-center justify-between">
-          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Price Options</label>
-          <button onClick={addPriceChoice} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Choice</button>
-        </div>
-        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          For events where the real price depends on what a player picks — weapon class, BB weight, that kind of thing. Leave empty for a normal flat-price (or free) event.
-        </p>
-        {priceOptionsChoices.length > 0 && (
-          <>
-            <TextField label="What are players choosing?" value={priceOptionsLabel} onChange={setPriceOptionsLabel} placeholder="e.g. Choose your class, BB Weight" />
-            <label className="flex items-center gap-2 mb-3 text-[12px]" style={{ ...body, color: T.ashDim }}>
-              <input type="checkbox" checked={priceOptionsRequired} onChange={(e) => setPriceOptionsRequired(e.target.checked)} />
-              Players must choose one to book (uncheck for an optional add-on instead)
-            </label>
-          </>
-        )}
-        {priceOptionsChoices.map((c, i) => (
-          <div key={c.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
-            <div className="flex gap-2">
-              <input value={c.label} onChange={(e) => updatePriceChoice(i, "label", e.target.value)} placeholder="e.g. AR, LMG, .25g BBs"
-                className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-              <input value={c.price} onChange={(e) => updatePriceChoice(i, "price", e.target.value)} placeholder="$20"
-                className="w-20 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-              <button onClick={() => removePriceChoice(i)} className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
-                <Trash2 size={14} color={T.alert} />
-              </button>
-            </div>
-          </div>
-        ))}
-        </>
-        )}
-
         </>)}
 
-        {step === 2 && (<>
+        {EDIT_STEPS[step] === "Details" && (<>
         <TextField label="Event Description" value={description} onChange={setDescription} rows={4} placeholder="Describe your event schedule, briefing instructions, game modes, and parking locations." />
 
         <Eyebrow>Waiver</Eyebrow>
