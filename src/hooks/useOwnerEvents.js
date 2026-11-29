@@ -133,7 +133,8 @@ export function useOwnerEventActions() {
     // per-event state (bookedCount, createdAt) so the duplicate starts clean.
     if (original.isMajor) {
       // Packing List bookkeeping (2026-11-28) is per event, never copied.
-      const { bookedCount, createdAt, packingUpdatePendingAt, packingReminderSentFor, ...majorRest } = rest;
+      // Venue approval (venueRequest/venueLinked) is server-written and per event.
+      const { bookedCount, createdAt, packingUpdatePendingAt, packingReminderSentFor, venueRequest, venueLinked, ...majorRest } = rest;
       const ref = doc(collection(db, "events"));
       await setDoc(ref, { ...majorRest, date: "", salesCloseDate: null, salesCloseTime: null, draft: true, title: `${original.title} (Copy)`, createdAt: serverTimestamp() });
       return ref.id;

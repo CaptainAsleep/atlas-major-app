@@ -635,7 +635,14 @@ function Pill({ label, tone = "faint" }) {
 function eventStatusPill(ev, today) {
   if (ev.deleted) return <Pill label="Deleted" />;
   if (ev.canceled) return <Pill label="Canceled" tone="alert" />;
-  if (ev.draft) return <Pill label="Draft" />;
+  if (ev.draft) {
+    // Venue approval (2026-11-28)
+    const vs = ev.venueRequest?.status;
+    if (vs === "pending") return <Pill label="Waiting on venue" tone="accent" />;
+    if (vs === "countered") return <Pill label="Venue suggested changes" tone="accent" />;
+    if (vs === "declined") return <Pill label="Venue declined" tone="alert" />;
+    return <Pill label="Draft" />;
+  }
   if ((ev.endDate || ev.date) && (ev.endDate || ev.date) < today) return <Pill label="Past" />;
   return <Pill label="Live" tone="good" />;
 }
@@ -3115,6 +3122,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
       </div>
 
       <div className="px-4">
+        <VenueStatusCard ev={ev} onEdit={onEdit} />
         <div className="grid grid-cols-3 gap-2 mt-1">
           <StatTile label="Booked" onClick={() => onOpenRoster(ev)} value={<>{ev.bookedCount || 0}{cap ? <span style={{ color: T.ashFaint, fontSize: 16 }}>/{cap}</span> : null}</>} />
           <StatTile label="Collected" value={aarBookingsLoading ? "…" : formatMoney(paidTakeCents(aarBookings))} />
@@ -3360,6 +3368,13 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [venueLat, setVenueLat] = useState(typeof existing?.lat === "number" ? existing.lat : null);
   const [venueLng, setVenueLng] = useState(typeof existing?.lng === "number" ? existing.lng : null);
   const [prefillFrom, setPrefillFrom] = useState(null);
+  // Venue approval (2026-11-28): the Atlas field this Major runs at, when
+  // picked from the search. A claimed field owned by someone else has to
+  // approve the event before it goes live (publishMajorEvent).
+  const [venueFieldId, setVenueFieldId] = useState(existing?.venueFieldId || null);
+  const venueField = venueFieldId ? (allFields || []).find((f) => f.id === venueFieldId) || null : null;
+  const venueNeedsApproval = !!venueField?.ownerId && venueField.ownerId !== ownerUid;
+  const venueLocked = !!existing && !existing.draft && existing.venueRequest?.status === "approved";
   const [venueSearch, setVenueSearch] = useState("");
   const venueSearchQ = venueSearch.trim().toLowerCase();
   const prefillMatches = venueMode && venueSearchQ.length >= 2
@@ -3376,6 +3391,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     setVenueLat(v.lat);
     setVenueLng(v.lng);
     setPrefillFrom(f.name || "that field");
+    setVenueFieldId(f.id);
     setVenueSearch("");
   };
   const bannerStoragePath = () => (venueMode ? `hostEventBanners/${ownerUid}/${eventId}/banner.jpg` : `eventBanners/${field.id}/${eventId}/banner.jpg`);
@@ -3561,6 +3577,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
     (venueMode && packingChanged) ||
+    (venueMode && (venueFieldId || null) !== (existing?.venueFieldId || null)) ||
     (venueMode && (
       venueWaiverText !== (existing?.venueWaiver?.text || "") ||
       venueWaiverName !== (existing?.venueWaiver?.venueName || "")
@@ -3695,6 +3712,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       feeModel,
       fieldName: venueName.trim(),
       venueName: venueName.trim(),
+      venueFieldId: venueFieldId || null,
       address: address.trim(),
       venueCity: venueCity.trim(),
       venueState,
@@ -3843,10 +3861,23 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         return;
       }
     }
+    // A venue-approved Major keeps its approved dates, times and capacity
+    // while it's live (firestore.rules enforces the same).
+    if (venueLocked && (
+      date !== (existing.date || "") || (endDate || "") !== (existing.endDate || "") ||
+      (startTime || "") !== (existing.startTime || "") || (endTime || "") !== (existing.endTime || "") ||
+      String(maxCapacity || "") !== String(existing.maxCapacity || "") || (venueFieldId || null) !== (existing.venueFieldId || null)
+    )) {
+      setError(`${existing.venueRequest?.fieldName || "The venue"} approved this event's dates, times, capacity and venue. To change them, unpublish it first (only possible before anyone books); publishing again sends it back to them.`);
+      return;
+    }
+    // Majors publish through the server (publishMajorEvent): saved as a
+    // draft first, then published — or sent to the venue for approval.
+    const publishing = venueMode && !draft && (!existing || !!existing.draft);
     setSaving(true);
     setError("");
     try {
-      const data = buildData(draft);
+      const data = buildData(publishing ? true : draft);
       if (existing) {
         await updateEvent(eventId, data);
       } else if (venueMode) {
@@ -3854,13 +3885,21 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       } else {
         await createEvent(field.id, field.name, data, eventId);
       }
+      if (publishing) {
+        const res = await httpsCallable(functions, "publishMajorEvent")({ eventId });
+        if (res.data?.status === "pending") {
+          setPublishNotice(`Sent to ${res.data.fieldName || "the venue"} for approval. It goes live as soon as they approve, and you'll get an email when they answer. It's saved as a draft until then.`);
+          return;
+        }
+      }
       onBack();
     } catch (err) {
-      setError("Couldn't save — try again.");
+      setError(err?.message && String(err.code || "").startsWith("functions/") ? err.message : "Couldn't save — try again.");
     } finally {
       setSaving(false);
     }
   };
+  const [publishNotice, setPublishNotice] = useState("");
 
   const stepTitles = venueMode
     ? ["The basics", "Tickets & capacity", "Teams, roles & add-ons", "Details & waiver", "Packing list", "Review & publish"]
@@ -4046,11 +4085,24 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
                   ))}
                 </div>
               )}
-              {prefillFrom && (
+              {venueField ? (
+                <div className="mt-2 p-2.5 flex items-start gap-2" style={{ background: T.panelAlt, borderRadius: T.rTight }}>
+                  <MapPin size={14} color={T.accent} className="flex-shrink-0 mt-0.5" />
+                  <p className="flex-1 text-[11px]" style={{ ...body, color: T.ashDim }}>
+                    <b style={{ color: T.ash }}>Running at {venueField.name}</b>, on Atlas.{" "}
+                    {venueNeedsApproval
+                      ? `When you publish, ${venueField.name} gets the request and the event goes live once they approve. It also shows on their page in the player app.`
+                      : "Once published, it also shows on this field's page in the player app."}
+                  </p>
+                  {!venueLocked && (
+                    <button onClick={() => { setVenueFieldId(null); setPrefillFrom(null); }} className="text-[11px] font-semibold flex-shrink-0" style={{ ...body, color: T.accent }}>Unlink</button>
+                  )}
+                </div>
+              ) : prefillFrom ? (
                 <p className="text-[10px] mt-1" style={{ ...body, color: T.ashFaint }}>
-                  Copied from {prefillFrom} — check it's right. This is just a copy of the field's public details; it doesn't link your event to that field or mean its owner has agreed to host it.
+                  Copied from {prefillFrom} — check it's right.
                 </p>
-              )}
+              ) : null}
             </div>
             <TextField label="Venue Name" value={venueName} onChange={setVenueName} placeholder="e.g. Camp Ripley Training Site" />
             <TextField label="Street Address" value={address} onChange={(v) => { setAddress(v); clearCoords(); }} placeholder="123 County Rd 4" />
@@ -4444,6 +4496,17 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           <PackingListEditor sections={packingSections} onChange={setPackingSections} ownerUid={ownerUid} savedLists={savedPackingLists} />
         )}
 
+        {EDIT_STEPS[step] === "Review" && venueMode && (
+          <div className="p-3 mb-3 text-[12px]" style={{ ...body, color: T.ashDim, background: T.panelAlt, borderRadius: T.rCard }}>
+            {venueLocked
+              ? `${existing.venueRequest?.fieldName || "The venue"} approved this event. Its dates, times, capacity and venue are locked while it's live.`
+              : venueNeedsApproval
+                ? `Publishing sends this to ${venueField.name} for approval. Players can't see it until they approve, and you'll get an email when they answer.`
+                : venueField
+                  ? `Make sure ${venueField.name} has agreed to host this before you publish. Nobody runs that field on Atlas yet, so Atlas can't ask them for you.`
+                  : "Make sure you have the venue's permission before you publish. Atlas doesn't contact venues that aren't on Atlas."}
+          </div>
+        )}
         {EDIT_STEPS[step] === "Review" && (
           <div className="mb-4" style={{ background: T.panel, border: `1px solid ${T.line}`, borderRadius: T.rCard, padding: "2px 14px" }}>
             {summaryRows.map(([k, v], i) => (
@@ -4454,6 +4517,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
             ))}
           </div>
         )}
+        {publishNotice && <p className="text-[13px] mb-2" style={{ ...body, color: T.good }}>{publishNotice}</p>}
         {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
       </div>
     </div>
@@ -4467,9 +4531,13 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         <button onClick={() => setStep(step + 1)} className="flex-1 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, background: T.accent, color: T.onAccent }}>
           Next: {EDIT_STEPS[step + 1]}
         </button>
+      ) : publishNotice ? (
+        <button onClick={onBack} className="flex-1 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, background: T.accent, color: T.onAccent }}>
+          Done
+        </button>
       ) : (
         <button onClick={() => handleSave(false)} disabled={saving || !canPublish} className="flex-1 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, background: T.accent, color: T.onAccent, opacity: saving || !canPublish ? 0.5 : 1 }}>
-          {saving ? "Saving…" : existing && !existing.draft ? "Save changes" : "Publish event"}
+          {saving ? "Saving…" : existing && !existing.draft ? "Save changes" : venueMode && venueNeedsApproval ? `Send to ${venueField.name}` : "Publish event"}
         </button>
       )}
     </div>
@@ -4700,6 +4768,67 @@ function PackingListEditor({ sections, onChange, ownerUid, savedLists }) {
         <p className="text-[11px] mb-4" style={{ ...body, color: T.ashFaint }}>{counts.required} required · {counts.optional} optional</p>
       )}
     </>
+  );
+}
+
+/* ---------- Venue approval status (2026-11-28) ---------- */
+// On a Major's overview: where its venue approval stands. When the venue
+// suggested changes, the organizer can accept them (the event takes the
+// venue's dates/times/capacity and goes live) or edit and send it again.
+const fmtVenueDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || "") ? new Date(`${d}T00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) : "");
+function venueTermsLine(t) {
+  if (!t) return "";
+  const dates = t.endDate ? `${fmtVenueDate(t.date)} – ${fmtVenueDate(t.endDate)}` : fmtVenueDate(t.date);
+  const times = t.startTime ? (t.endTime ? `${formatTimeStr(t.startTime)} – ${formatTimeStr(t.endTime)}` : `starts ${formatTimeStr(t.startTime)}`) : "";
+  return [dates, times, t.maxCapacity ? `up to ${t.maxCapacity} players` : "no player cap"].filter(Boolean).join(" · ");
+}
+function VenueStatusCard({ ev, onEdit }) {
+  const vr = ev.venueRequest;
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  if (!vr || !ev.isMajor) return null;
+  const venue = vr.fieldName || "The venue";
+  const lastVenueNote = [...(vr.history || [])].reverse().find((h) => h.by === "venue" && h.note)?.note || "";
+  const accept = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      await httpsCallable(functions, "acceptVenueCounter")({ eventId: ev.id });
+      setMsg("Accepted. The event is live with their dates, times and capacity.");
+    } catch (err) {
+      setMsg(err?.message || "Couldn't accept — try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const tone = vr.status === "declined" ? T.alert : vr.status === "approved" ? T.good : T.accent;
+  return (
+    <div className="p-3 mt-1 mb-2" style={{ background: T.panel, border: `1px solid ${tone}`, borderRadius: T.rCard }}>
+      <div className="text-[13px] font-semibold" style={{ ...body, color: T.ash }}>
+        {vr.status === "pending" && `Waiting on ${venue} to approve`}
+        {vr.status === "countered" && `${venue} suggested changes`}
+        {vr.status === "declined" && `${venue} declined`}
+        {vr.status === "approved" && `Approved by ${venue}`}
+      </div>
+      <div className="text-[12px] mt-1" style={{ ...body, color: T.ashDim }}>
+        {vr.status === "pending" && `Players can't see it yet. You proposed ${venueTermsLine(vr.terms)}.`}
+        {vr.status === "countered" && <>You proposed {venueTermsLine(vr.terms)}. They suggest <b style={{ color: T.ash }}>{venueTermsLine(vr.counter)}</b>.</>}
+        {vr.status === "declined" && "It stays unpublished. Change it and publish again to send a new request, or pick a different venue."}
+        {vr.status === "approved" && "Its dates, times, capacity and venue are locked while it's live."}
+      </div>
+      {lastVenueNote && vr.status !== "approved" && (
+        <div className="text-[12px] mt-2 p-2" style={{ ...body, color: T.ash, background: T.panelAlt, borderRadius: T.rTight, whiteSpace: "pre-wrap" }}>
+          <b>{venue}:</b> {lastVenueNote}
+        </div>
+      )}
+      {vr.status === "countered" && !msg && (
+        <div className="flex gap-2 mt-3">
+          <button onClick={accept} disabled={busy} className="flex-1 text-[13px] font-semibold" style={{ ...body, minHeight: 44, borderRadius: 12, background: T.accent, color: T.onAccent, opacity: busy ? 0.5 : 1 }}>{busy ? "…" : "Accept & publish"}</button>
+          <button onClick={onEdit} disabled={busy} className="flex-1 text-[13px] font-semibold" style={{ ...body, minHeight: 44, borderRadius: 12, border: `1px solid ${T.line}`, color: T.ash }}>Edit & resend</button>
+        </div>
+      )}
+      {msg && <p className="text-[12px] mt-2" style={{ ...body, color: msg.startsWith("Accepted") ? T.good : T.alert }}>{msg}</p>}
+    </div>
   );
 }
 
@@ -6221,6 +6350,9 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
       return list;
     }
     if (ev.draft) list.push({ key: "publish", label: "Publish", icon: Check, run: () => setConfirmPublish(ev) });
+    // Unpublish (2026-11-28): back to a draft, hidden from players. Only
+    // before anyone books — after that, Cancel event is the way out.
+    if (!ev.draft && !ev.canceled && (ev.bookedCount || 0) === 0) list.push({ key: "unpublish", label: "Unpublish", icon: RotateCcw, run: () => updateEvent(ev.id, { draft: true }) });
     if (ev.canceled) list.push({ key: "reactivate", label: "Reactivate", icon: RotateCcw, run: () => updateEvent(ev.id, { canceled: false, canceledAt: null }) });
     if (!ev.draft && !ev.canceled) list.push({ key: "cancel", label: "Cancel event", icon: Ban, danger: true, run: () => { setConfirmCancel(ev); setExpirationDays(profile?.voucherExpirationDays || 365); } });
     list.push({ key: "delete", label: "Delete", icon: Trash2, danger: true, run: () => setConfirmDelete(ev) });
@@ -6294,8 +6426,20 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
     setPublishError("");
     setBusy(true);
     try {
-      await updateEvent(confirmPublish.id, { draft: false });
+      // Majors publish through the server, which may send the event to its
+      // venue for approval instead (2026-11-28).
+      if (pev.isMajor) {
+        const res = await httpsCallable(functions, "publishMajorEvent")({ eventId: pev.id });
+        if (res.data?.status === "pending") {
+          setPublishError(`Sent to ${res.data.fieldName || "the venue"} for approval. It goes live once they approve.`);
+          return;
+        }
+      } else {
+        await updateEvent(confirmPublish.id, { draft: false });
+      }
       setConfirmPublish(null);
+    } catch (err) {
+      setPublishError(err?.message || "Couldn't publish — try again.");
     } finally {
       setBusy(false);
     }
