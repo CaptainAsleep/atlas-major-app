@@ -5509,13 +5509,15 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
   const packingOn = !!event.isMajor && hasPackingList(event);
   const [packingByUid, setPackingByUid] = useState({});
   useEffect(() => {
-    if (!packingOn) { setPackingByUid({}); return undefined; }
+    // Crew can't read players' packing ticks (rules); the staff Pack List
+    // check loads them through getPackCheck instead.
+    if (!packingOn || staffMode) { setPackingByUid({}); return undefined; }
     return onSnapshot(
       collection(db, "events", event.id, "packing"),
       (snap) => setPackingByUid(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))),
       (err) => console.error("packing roster read failed:", err)
     );
-  }, [event.id, packingOn]);
+  }, [event.id, packingOn, staffMode]);
   // Who did each check-in: the owner sees staff names; staff see only "you".
   const { staff: fieldStaff } = useFieldStaff(!staffMode && !event.hostOwnerId ? event.fieldId : null);
   const viewerUid = auth.currentUser?.uid || null;
@@ -9554,7 +9556,7 @@ export default function App() {
       />
     );
   } else if (staffOnly && staffGrants.some((g) => g.agreementVersion !== STAFF_AGREEMENT_VERSION)) {
-    content = <LegalAgreementScreen key="staff" kind="staff" staffFieldNames={[...new Set(staffGrants.map((g) => g.fieldName).filter(Boolean))]} onAccept={() => acceptStaffAgreement(staffGrants)} />;
+    content = <LegalAgreementScreen key="staff" kind="staff" staffFieldNames={[...new Set(staffGrants.map((g) => g.crewName || g.fieldName).filter(Boolean))]} onAccept={() => acceptStaffAgreement(staffGrants)} />;
   } else if (staffOnly) {
     if (overlay === "checkIn" && rosterEvent) {
       content = <CheckInScreen event={rosterEvent} onBack={() => setOverlay("roster")} />;
