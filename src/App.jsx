@@ -3462,21 +3462,38 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   // Add-ons (organizer events only) — optional extras a player can tick at
   // booking, e.g. a "10 grenades" pack for $190. Stored on the event as
   // `rentals`, the same shape as a field's rental catalog, so the booking
-  // and refund math treat them identically. On/off only, no quantity: a
-  // bundle is its own item. Price is kept as a raw string here and only
-  // converted to cents at save time.
+  // and refund math treat them identically. Since 2026-11-28 they carry the
+  // same stock fields as a field rental: quantity (stock per event, blank =
+  // unlimited) and maxPerPerson (default 1). Checkout already enforces both
+  // (rental holds + assertRentalStock). Price is kept as a raw string here
+  // and only converted to cents at save time.
   const toAddonRows = (list) => (list || []).map((r) => ({
     id: r.id, name: r.name || "", price: r.priceCents != null ? String(r.priceCents / 100) : "",
     includes: r.includes || "", availability: r.availability || "",
+    quantity: r.quantity != null ? String(r.quantity) : "", maxPerPerson: r.maxPerPerson != null && r.maxPerPerson !== 1 ? String(r.maxPerPerson) : "",
   }));
   const [addons, setAddons] = useState(toAddonRows(existing?.rentals));
-  const addAddon = () => setAddons([...addons, { id: `rental_${Date.now()}_${addons.length}`, name: "", price: "", includes: "", availability: "" }]);
+  const addAddon = () => setAddons([...addons, { id: `rental_${Date.now()}_${addons.length}`, name: "", price: "", includes: "", availability: "", quantity: "", maxPerPerson: "" }]);
   const updateAddon = (i, key, value) => {
     const next = [...addons];
     next[i] = { ...next[i], [key]: value };
     setAddons(next);
   };
   const removeAddon = (i) => setAddons(addons.filter((_, idx) => idx !== i));
+  // How many of each add-on are already booked, so the editor can show
+  // "3 booked · 2 left" under its quantity.
+  const { bookings: editorBookings } = useEventBookings(existing?.id || null);
+  const addonSold = useMemo(() => {
+    const used = {};
+    for (const b of editorBookings || []) {
+      for (const r of b?.selectedRentals || []) {
+        if (!r?.id) continue;
+        const q = Number(r.qty);
+        used[r.id] = (used[r.id] || 0) + (Number.isInteger(q) && q >= 1 ? q : 1);
+      }
+    }
+    return used;
+  }, [editorBookings]);
 
   // Team / Role / Options groups (organizer events only). Each group is one
   // question asked at booking ("Which team?", "Which role?"), one answer per
@@ -3732,9 +3749,14 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           const priceCents = Math.round((parsePrice(r.price) || 0) * 100);
           // `price` is the display text the player app shows next to the
           // item (same as a field rental's); priceCents is what's charged.
+          const stock = parseInt(r.quantity, 10);
+          const perPerson = parseInt(r.maxPerPerson, 10);
           return {
             id: r.id, name: r.name.trim(), price: `$${priceCents % 100 === 0 ? priceCents / 100 : (priceCents / 100).toFixed(2)}`, priceCents,
             includes: r.includes.trim(), availability: r.availability.trim(),
+            // Same rule as a field's rentals: blank stock = unlimited.
+            quantity: Number.isInteger(stock) && stock >= 0 ? stock : null,
+            maxPerPerson: Number.isInteger(perPerson) && perPerson >= 1 ? Math.min(perPerson, 50) : 1,
           };
         }),
     } : {}),
@@ -4296,7 +4318,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           <button onClick={addAddon} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Add-on</button>
         </div>
         <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          Optional extras players can tick when they book — a rental, a gear pack, a meal. Each is a single item at one price (a "10 grenade pack" is one add-on, not a quantity). Atlas's fee applies to the whole total and comes out of your payout.
+          Optional extras players can add when they book — a rental, a gear pack, a meal. Set how many you have and Atlas stops selling at zero (blank = unlimited). Max per person lets a player take more than one. Atlas's fee applies to the whole total and comes out of your payout.
         </p>
         {addons.map((r, i) => (
           <div key={r.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
@@ -4313,6 +4335,27 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
               className="w-full mb-2 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
             <input value={r.availability} onChange={(e) => updateAddon(i, "availability", e.target.value)} placeholder="Availability note"
               className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+            <div className="flex gap-2 mt-2">
+              <label className="flex-1 min-w-0">
+                <span className="text-[9px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Quantity available</span>
+                <input value={r.quantity ?? ""} onChange={(e) => updateAddon(i, "quantity", e.target.value.replace(/[^0-9]/g, ""))} placeholder="Unlimited" inputMode="numeric"
+                  className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              </label>
+              <label className="flex-1 min-w-0">
+                <span className="text-[9px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Max per person</span>
+                <input value={r.maxPerPerson ?? ""} onChange={(e) => updateAddon(i, "maxPerPerson", e.target.value.replace(/[^0-9]/g, ""))} placeholder="1" inputMode="numeric"
+                  className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              </label>
+            </div>
+            {(() => {
+              const stock = parseInt(r.quantity, 10);
+              const sold = addonSold[r.id] || 0;
+              return Number.isInteger(stock) && existing ? (
+                <p className="text-[11px] mt-1.5" style={{ ...body, color: sold > stock ? T.alert : T.ashFaint }}>
+                  {sold} booked · {Math.max(0, stock - sold)} left{sold > stock ? " — already more booked than this, so it's sold out" : ""}
+                </p>
+              ) : null;
+            })()}
           </div>
         ))}
         </>
