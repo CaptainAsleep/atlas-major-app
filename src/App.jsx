@@ -3305,7 +3305,9 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
         )}
       </div>
     </div>
-    {!ev.deleted && (
+    {/* No bottom bar while a venue's suggestion waits on the organizer:
+        the status card's Accept & publish / Edit & resend are the actions. */}
+    {!ev.deleted && !(ev.draft && ev.venueRequest?.status === "countered") && (
       <div className="absolute left-3 right-3 flex gap-2" style={{ bottom: "calc(12px + env(safe-area-inset-bottom, 0px))", padding: 8, borderRadius: T.rFloat, background: T.glassFill, backdropFilter: T.glassBlur, WebkitBackdropFilter: T.glassBlur, border: T.glassBorder, boxShadow: T.shadowFloat, zIndex: 50 }}>
         {!ev.draft && (
           <button onClick={() => onOpenRoster(ev)} className="px-5 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, border: `1px solid ${T.line}`, color: T.ash }}>
@@ -9187,11 +9189,15 @@ export default function App() {
       />
     );
   } else if (overlay === "eventOverview" && editingEvent && (activeField || editingEvent.isMajor)) {
+    // The live copy, not the snapshot taken when the overview opened, so a
+    // server-side change (venue approval, accepting a venue's suggestion)
+    // shows straight away.
+    const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
     content = (
       <EventOverviewScreen
-        ev={editingEvent}
+        ev={liveEvent}
         onBack={closeOverlay}
-        onEdit={() => openEventEdit(editingEvent.isMajor ? null : activeField, editingEvent)}
+        onEdit={() => openEventEdit(liveEvent.isMajor ? null : activeField, liveEvent)}
         onOpenRoster={openRoster}
         onOpenCheckIn={openCheckInFor}
         allMyEvents={allMyEvents}
