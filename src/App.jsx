@@ -3318,6 +3318,10 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
           <button onClick={onEdit} className="flex-1 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, background: T.accent, color: T.onAccent }}>
             Finish editing
           </button>
+        ) : !isPast && !ev.canceled && ev.isMajor && ev.checkInBy === "venue" ? (
+          <div className="flex-1 flex items-center justify-center text-[13px] text-center px-2" style={{ ...body, minHeight: 52, color: T.ashDim }}>
+            {ev.venueRequest?.fieldName || "The venue"} checks players in
+          </div>
         ) : !isPast && !ev.canceled ? (
           <button onClick={() => onOpenCheckIn(ev)} className="flex-1 flex items-center justify-center gap-2 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, background: T.accent, color: T.onAccent }}>
             <ScanLine size={20} /> Start check-in
@@ -3377,6 +3381,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const venueField = venueFieldId ? (allFields || []).find((f) => f.id === venueFieldId) || null : null;
   const venueNeedsApproval = !!venueField?.ownerId && venueField.ownerId !== ownerUid;
   const venueLocked = !!existing && !existing.draft && existing.venueRequest?.status === "approved";
+  // Who checks players in (2026-11-28): only a choice when the venue is an
+  // Atlas field run by someone else; negotiated with the venue like the dates.
+  const [checkInBy, setCheckInBy] = useState(["organizer", "venue", "both"].includes(existing?.checkInBy) ? existing.checkInBy : "organizer");
+  const effectiveCheckInBy = venueNeedsApproval ? checkInBy : "organizer";
   const [venueSearch, setVenueSearch] = useState("");
   const venueSearchQ = venueSearch.trim().toLowerCase();
   const prefillMatches = venueMode && venueSearchQ.length >= 2
@@ -3580,6 +3588,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     waiverText !== (existing?.waiver?.text || "") ||
     (venueMode && packingChanged) ||
     (venueMode && (venueFieldId || null) !== (existing?.venueFieldId || null)) ||
+    (venueMode && effectiveCheckInBy !== (existing?.checkInBy || "organizer")) ||
     (venueMode && (
       venueWaiverText !== (existing?.venueWaiver?.text || "") ||
       venueWaiverName !== (existing?.venueWaiver?.venueName || "")
@@ -3715,6 +3724,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       fieldName: venueName.trim(),
       venueName: venueName.trim(),
       venueFieldId: venueFieldId || null,
+      checkInBy: effectiveCheckInBy,
       address: address.trim(),
       venueCity: venueCity.trim(),
       venueState,
@@ -3868,9 +3878,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     if (venueLocked && (
       date !== (existing.date || "") || (endDate || "") !== (existing.endDate || "") ||
       (startTime || "") !== (existing.startTime || "") || (endTime || "") !== (existing.endTime || "") ||
-      String(maxCapacity || "") !== String(existing.maxCapacity || "") || (venueFieldId || null) !== (existing.venueFieldId || null)
+      String(maxCapacity || "") !== String(existing.maxCapacity || "") || (venueFieldId || null) !== (existing.venueFieldId || null) ||
+      effectiveCheckInBy !== (existing.checkInBy || "organizer")
     )) {
-      setError(`${existing.venueRequest?.fieldName || "The venue"} approved this event's dates, times, capacity and venue. To change them, unpublish it first (only possible before anyone books); publishing again sends it back to them.`);
+      setError(`${existing.venueRequest?.fieldName || "The venue"} approved this event's dates, times, capacity, venue and check-in. To change them, unpublish it first (only possible before anyone books); publishing again sends it back to them.`);
       return;
     }
     // Majors publish through the server (publishMajorEvent): saved as a
@@ -3914,6 +3925,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ["Capacity", String(maxCapacity || "").trim() ? String(maxCapacity) : "No limit"],
     ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDateLabel} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
+    ...(venueMode && venueNeedsApproval ? [["Check-in", effectiveCheckInBy === "venue" ? venueField.name : effectiveCheckInBy === "both" ? `You and ${venueField.name}` : "You"]] : []),
     ...(venueMode ? [["Packing list", packingNormalized ? (() => { const n = packingCounts(packingNormalized); return `${n.required} required · ${n.optional} optional`; })() : "None"]] : []),
     ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
     ["Check-in patch", patchImageUrl ? "Yes" : "None"],
@@ -4105,6 +4117,33 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
                   Copied from {prefillFrom} — check it's right.
                 </p>
               ) : null}
+              {venueNeedsApproval && (
+                <div className="mt-3">
+                  <label className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Who checks players in?</label>
+                  <div className="flex gap-2">
+                    {[["organizer", "You"], ["venue", "The venue"], ["both", "Both"]].map(([k, label]) => {
+                      const on = checkInBy === k;
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={venueLocked ? undefined : () => setCheckInBy(k)}
+                          className="flex-1 text-[13px] font-semibold"
+                          style={{ ...body, minHeight: 40, borderRadius: T.rTight, border: `1px solid ${on ? T.accent : T.line}`, background: on ? T.tint : "transparent", color: on ? T.ash : T.ashDim, opacity: venueLocked && !on ? 0.5 : 1 }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] mt-1.5" style={{ ...body, color: T.ashFaint }}>
+                    {checkInBy === "organizer" && "You own the roster and check players in."}
+                    {checkInBy === "venue" && `${venueField.name} owns the roster and checks players in, with their field staff. You keep a read-only roster.`}
+                    {checkInBy === "both" && `You and ${venueField.name} (and their field staff) can both check players in.`}
+                    {" "}It's part of the request, so they can suggest a different option.
+                  </p>
+                </div>
+              )}
             </div>
             <TextField label="Venue Name" value={venueName} onChange={setVenueName} placeholder="e.g. Camp Ripley Training Site" />
             <TextField label="Street Address" value={address} onChange={(v) => { setAddress(v); clearCoords(); }} placeholder="123 County Rd 4" />
@@ -4501,7 +4540,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         {EDIT_STEPS[step] === "Review" && venueMode && (
           <div className="p-3 mb-3 text-[12px]" style={{ ...body, color: T.ashDim, background: T.panelAlt, borderRadius: T.rCard }}>
             {venueLocked
-              ? `${existing.venueRequest?.fieldName || "The venue"} approved this event. Its dates, times, capacity and venue are locked while it's live.`
+              ? `${existing.venueRequest?.fieldName || "The venue"} approved this event. Its dates, times, capacity, venue and check-in are locked while it's live.`
               : venueNeedsApproval
                 ? `Publishing sends this to ${venueField.name} for approval. Players can't see it until they approve, and you'll get an email when they answer.`
                 : venueField
@@ -4782,7 +4821,8 @@ function venueTermsLine(t) {
   if (!t) return "";
   const dates = t.endDate ? `${fmtVenueDate(t.date)} – ${fmtVenueDate(t.endDate)}` : fmtVenueDate(t.date);
   const times = t.startTime ? (t.endTime ? `${formatTimeStr(t.startTime)} – ${formatTimeStr(t.endTime)}` : `starts ${formatTimeStr(t.startTime)}`) : "";
-  return [dates, times, t.maxCapacity ? `up to ${t.maxCapacity} players` : "no player cap"].filter(Boolean).join(" · ");
+  const checkIn = { venue: "venue checks in", both: "both check in" }[t.checkInBy] || "you check in";
+  return [dates, times, t.maxCapacity ? `up to ${t.maxCapacity} players` : "no player cap", checkIn].filter(Boolean).join(" · ");
 }
 function VenueStatusCard({ ev, onEdit }) {
   const vr = ev.venueRequest;
@@ -4816,7 +4856,7 @@ function VenueStatusCard({ ev, onEdit }) {
         {vr.status === "pending" && `Players can't see it yet. You proposed ${venueTermsLine(vr.terms)}.`}
         {vr.status === "countered" && <>You proposed {venueTermsLine(vr.terms)}. They suggest <b style={{ color: T.ash }}>{venueTermsLine(vr.counter)}</b>.</>}
         {vr.status === "declined" && "It stays unpublished. Change it and publish again to send a new request, or pick a different venue."}
-        {vr.status === "approved" && "Its dates, times, capacity and venue are locked while it's live."}
+        {vr.status === "approved" && `Its dates, times, capacity, venue and check-in are locked while it's live.${ev.checkInBy === "venue" ? ` ${venue} checks players in; your roster is read-only.` : ev.checkInBy === "both" ? ` You and ${venue} can both check players in.` : ""}`}
       </div>
       {lastVenueNote && vr.status !== "approved" && (
         <div className="text-[12px] mt-2 p-2" style={{ ...body, color: T.ash, background: T.panelAlt, borderRadius: T.rTight, whiteSpace: "pre-wrap" }}>
@@ -5202,7 +5242,26 @@ function playFeedbackSound(kind) {
   }
 }
 
+// Check-in responsibility (2026-11-28): when the venue checks players in, the
+// organizer's scanner explains that instead of opening the camera.
 function CheckInScreen({ event, onBack }) {
+  if (event?.isMajor && event.checkInBy === "venue") {
+    return (
+      <div className="h-full p-5" style={flatBg}>
+        <button onClick={onBack} className="flex items-center gap-1 text-[13px] font-semibold mb-6" style={{ ...body, color: T.accent }}>
+          <ChevronLeft size={16} /> Back
+        </button>
+        <div className="text-[26px] font-bold uppercase leading-tight mb-2" style={{ ...cond, color: T.ash }}>The venue checks players in</div>
+        <p className="text-[14px]" style={{ ...body, color: T.ashDim }}>
+          You agreed that {event.venueRequest?.fieldName || "the venue"} checks players in at {event.title || "this event"}. Your roster is read-only.
+        </p>
+      </div>
+    );
+  }
+  return <CheckInScannerScreen event={event} onBack={onBack} />;
+}
+
+function CheckInScannerScreen({ event, onBack }) {
   const containerRef = useRef(null);
   const scannerRef = useRef(null);
   const [status, setStatus] = useState(null); // { ok, message, lines? } — lines = the party's children, shown under the message
@@ -5732,6 +5791,11 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
         </div>
       </div>
 
+      {event.isMajor && event.checkInBy === "venue" ? (
+        <p className="px-4 pt-4 text-[13px]" style={{ ...body, color: T.ashDim }}>
+          {event.venueRequest?.fieldName || "The venue"} checks players in at this event. This roster is read-only for you.
+        </p>
+      ) : (
       <div className="flex gap-2 px-4 pt-4">
         <button onClick={onOpenCheckIn} className="flex-1 flex items-center justify-center gap-2.5 text-[17px] font-bold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 64, borderRadius: 16, background: T.accent, color: T.onAccent }}>
           <ScanLine size={26} /> Scan ticket
@@ -5741,6 +5805,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
           Enter code
         </button>
       </div>
+      )}
 
       <div className="px-4 pt-5">
         {!bookingsLoading && <SelectionTally event={event} bookings={bookings} />}
