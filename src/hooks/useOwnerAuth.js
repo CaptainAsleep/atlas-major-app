@@ -4,6 +4,9 @@ import {
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithCustomToken,
   signOut as firebaseSignOut,
   updateProfile,
   EmailAuthProvider,
@@ -80,6 +83,23 @@ export function useOwnerAuth() {
 
   async function signIn(email, password) {
     await signInWithEmailAndPassword(auth, email, password);
+  }
+
+  // ── Passwordless sign-in (2026-11-29) ──
+  // Continue with Google: the same account the player app's Google button
+  // uses. Popup, never redirect (redirects break in installed iOS web apps).
+  async function signInWithGoogle() {
+    await signInWithPopup(auth, new GoogleAuthProvider());
+  }
+  // 6-digit email codes (sendSignInCode / verifySignInCode). Codes work
+  // inside the installed app, unlike email links (which open in Safari).
+  async function requestSignInCode(email) {
+    const res = await httpsCallable(functions, "sendSignInCode")({ email: String(email || "").trim(), app: "major" });
+    return res.data || {};
+  }
+  async function signInWithCode(email, code) {
+    const res = await httpsCallable(functions, "verifySignInCode")({ email: String(email || "").trim(), code: String(code || "").trim() });
+    await signInWithCustomToken(auth, res.data.token);
   }
 
   // "Forgot password?" on the login screen. Signed-out by design. Atlas-
@@ -202,5 +222,5 @@ export function useOwnerAuth() {
     await deleteUser(auth.currentUser);
   }
 
-  return { user, profile, authLoading, signUp, signIn, sendPasswordReset, signOut, updateOwnerName, updateOrganizerName, acceptTerms, acceptOrganizerTerms, setAccountRoles, changePassword, deleteAccount };
+  return { user, profile, authLoading, signUp, signIn, sendPasswordReset, signInWithGoogle, requestSignInCode, signInWithCode, signOut, updateOwnerName, updateOrganizerName, acceptTerms, acceptOrganizerTerms, setAccountRoles, changePassword, deleteAccount };
 }
