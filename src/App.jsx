@@ -340,6 +340,71 @@ function formatTimeStr(t) {
   return `${h}:${m[2]} ${suffix}`;
 }
 
+// Same rules as the player app's normalizeWebUrl: adds https:// when no
+// scheme is typed; "" for blank; null for anything that isn't an http(s) URL.
+function normalizeWebUrl(raw) {
+  const v = (raw || "").trim();
+  if (!v) return "";
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`;
+  try {
+    const u = new URL(withScheme);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+// Organizer / event links (2026-12-07, scope: claude/atlas-major-event-rules-links-scope.md).
+// Same fixed set + one custom link as team links in the player app, stored as
+// a `links` map. Organizer links live on owners/{uid}.organizerLinks and are
+// copied onto each event as hostLinks (players can't read owners docs);
+// links for one event only are event.links.
+const LINK_FIELDS = [
+  { key: "discord", label: "Discord", placeholder: "Discord invite (set it to never expire)" },
+  { key: "website", label: "Website", placeholder: "https://yourcompany.com" },
+  { key: "facebook", label: "Facebook", placeholder: "Facebook page or group" },
+  { key: "instagram", label: "Instagram", placeholder: "Instagram profile" },
+  { key: "youtube", label: "YouTube", placeholder: "YouTube channel" },
+];
+function linksToForm(links) {
+  const v = {};
+  LINK_FIELDS.forEach((f) => { v[f.key] = links?.[f.key] || ""; });
+  v.otherLabel = links?.other?.label || "";
+  v.otherUrl = links?.other?.url || "";
+  return v;
+}
+// -> { links } (null when empty) or { error }
+function linksFromForm(v) {
+  const out = {};
+  for (const f of LINK_FIELDS) {
+    const url = normalizeWebUrl(v?.[f.key]);
+    if (url === null) return { error: `${f.label} link doesn't look like a valid web address.` };
+    if (url) out[f.key] = url;
+  }
+  const other = normalizeWebUrl(v?.otherUrl);
+  if (other === null) return { error: "The other link doesn't look like a valid web address." };
+  if (other) out.other = { label: String(v?.otherLabel || "").trim().slice(0, 30) || "Link", url: other };
+  return { links: Object.keys(out).length ? out : null };
+}
+function LinksForm({ value, onChange }) {
+  const set = (k, val) => onChange({ ...value, [k]: val });
+  return (
+    <div className="mb-2">
+      {LINK_FIELDS.map((f) => (
+        <TextField key={f.key} label={f.label} value={value[f.key] || ""} onChange={(val) => set(f.key, val)} placeholder={f.placeholder} />
+      ))}
+      <div className="flex gap-2">
+        <div style={{ width: "38%" }}>
+          <TextField label="Other (label)" value={value.otherLabel || ""} onChange={(val) => set("otherLabel", val.slice(0, 30))} placeholder="Gear guide" />
+        </div>
+        <div className="flex-1">
+          <TextField label="Other link" value={value.otherUrl || ""} onChange={(val) => set("otherUrl", val)} placeholder="https://…" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TextField({ label, value, onChange, placeholder, type = "text", rows, showCount }) {
   const Tag = rows ? "textarea" : "input";
   // Native date/time widgets render their internal segments (day/month/
@@ -3447,7 +3512,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
 // typed in (or copied from an Atlas field) and lives on the event itself.
 // The mode is fixed for an event's life — isMajor/fieldId/hostOwnerId are
 // immutable in the Firestore rules.
-function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished }) {
+function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", hostLinks = null, payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished }) {
   // Step-by-step layout (2026-11 redesign). Every field still lives in this
   // one component's state, so moving between steps never loses anything.
   // Majors get a Packing List step (2026-11-28) before Review.
@@ -3564,6 +3629,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   );
   const [type, setType] = useState(existing?.type || "OUTDOOR");
   const [description, setDescription] = useState(existing?.description || "");
+  // Event rules + event-only links (Majors, 2026-12-07).
+  const [rulesText, setRulesText] = useState((existing?.rules || []).join("\n"));
+  const [eventLinks, setEventLinks] = useState(() => linksToForm(existing?.links));
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl || null);
   const [waiverText, setWaiverText] = useState(existing?.waiver?.text || "");
   // Packing List (Majors, 2026-11-28). Edited as sections of rows; saved
@@ -3688,7 +3756,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       venueLng !== (typeof existing?.lng === "number" ? existing.lng : null) ||
       JSON.stringify(addons) !== JSON.stringify(toAddonRows(existing?.rentals)) ||
       JSON.stringify(groups) !== JSON.stringify(toGroupRows(initialTr.questions)) ||
-      JSON.stringify(teamsRoles) !== JSON.stringify(initialTr)
+      JSON.stringify(teamsRoles) !== JSON.stringify(initialTr) ||
+      rulesText !== (existing?.rules || []).join("\n") ||
+      JSON.stringify(eventLinks) !== JSON.stringify(linksToForm(existing?.links))
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
     (venueMode && packingChanged) ||
@@ -3825,6 +3895,12 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     // from an Atlas field.
     ...(venueMode ? {
       hostName: hostName.trim(),
+      // Event rules (one per line, same list shape as a field's rules) and
+      // links. hostLinks = the organizer's links from Settings, copied here
+      // because players can't read owners docs.
+      rules: rulesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 60),
+      links: linksFromForm(eventLinks).links || null,
+      hostLinks: hostLinks && Object.keys(hostLinks).length ? hostLinks : null,
       feeModel,
       fieldName: venueName.trim(),
       venueName: venueName.trim(),
@@ -3945,6 +4021,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   });
 
   const handleSave = async (draft) => {
+    const linkCheck = venueMode ? linksFromForm(eventLinks) : {};
+    if (linkCheck.error) {
+      setError(linkCheck.error);
+      return;
+    }
     if (!title.trim() || (!draft && !date)) {
       setError(draft ? "Give it a title before saving." : "Title and date are required to publish.");
       return;
@@ -4564,6 +4645,20 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
 
         {EDIT_STEPS[step] === "Details" && (<>
         <TextField label="Event Description" value={description} onChange={setDescription} rows={4} placeholder="Describe your event schedule, briefing instructions, game modes, and parking locations." />
+
+        {venueMode && (<>
+        <Eyebrow>Event Rules (one per line)</Eyebrow>
+        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
+          Shown on the event page. If the venue is a claimed Atlas field, players also see the field&rsquo;s own rules, with a note that your event rules take priority where they differ.
+        </p>
+        <TextField value={rulesText} onChange={setRulesText} rows={6} placeholder="Eye protection on at all times outside the safe zone…" />
+
+        <Eyebrow>Event Links</Eyebrow>
+        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
+          Optional, for this event only (e.g. an event Discord channel or gear guide). Your organizer links from Settings show on every event automatically.
+        </p>
+        <LinksForm value={eventLinks} onChange={setEventLinks} />
+        </>)}
 
         <Eyebrow>Waiver</Eyebrow>
         <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
@@ -7639,6 +7734,38 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
   useEffect(() => {
     if (profile?.organizerName) setCompanyName(profile.organizerName);
   }, [profile?.organizerName]);
+  // Organizer links (2026-12-07): saved on the account, then copied onto this
+  // organizer's current and upcoming events as hostLinks (past events keep
+  // what they showed at the time).
+  const [orgLinks, setOrgLinks] = useState(() => linksToForm(profile?.organizerLinks));
+  const [orgLinksSaving, setOrgLinksSaving] = useState(false);
+  const [orgLinksMsg, setOrgLinksMsg] = useState(null); // { ok, text }
+  const orgLinksKey = JSON.stringify(profile?.organizerLinks || null);
+  useEffect(() => {
+    setOrgLinks(linksToForm(profile?.organizerLinks));
+  }, [orgLinksKey]);
+  const handleSaveOrgLinks = async () => {
+    const r = linksFromForm(orgLinks);
+    if (r.error) {
+      setOrgLinksMsg({ ok: false, text: r.error });
+      return;
+    }
+    setOrgLinksSaving(true);
+    setOrgLinksMsg(null);
+    try {
+      await updateDoc(doc(db, "owners", user.uid), { organizerLinks: r.links });
+      const today = localDateStr();
+      const snap = await getDocs(query(collection(db, "events"), where("hostOwnerId", "==", user.uid)));
+      const upcoming = snap.docs.filter((d) => String(d.data().endDate || d.data().date || "9999") >= today);
+      await Promise.all(upcoming.map((d) => updateDoc(d.ref, { hostLinks: r.links })));
+      setOrgLinksMsg({ ok: true, text: upcoming.length ? `Saved and added to ${upcoming.length} upcoming event${upcoming.length === 1 ? "" : "s"}.` : "Saved." });
+    } catch (err) {
+      console.error("save organizer links failed:", err);
+      setOrgLinksMsg({ ok: false, text: `Couldn't save: ${err.code || err.message || "unknown error"}` });
+    } finally {
+      setOrgLinksSaving(false);
+    }
+  };
   const handleSaveCompany = async () => {
     if (!companyName.trim() || !updateOrganizerName) return;
     setCompanySaving(true);
@@ -7812,6 +7939,13 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
             {companySaved && <p className="text-[12px] mb-2" style={{ ...body, color: T.good }}>Saved.</p>}
             <div className="mb-6">
               <PrimaryButton onClick={handleSaveCompany} disabled={companySaving || !companyName.trim() || companyName.trim() === (profile?.organizerName || "")}>{companySaving ? "Saving…" : "Save Company Name"}</PrimaryButton>
+            </div>
+            <Eyebrow>Organizer Links</Eyebrow>
+            <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>Shown to players on every one of your events. Use a Discord invite set to never expire.</p>
+            <LinksForm value={orgLinks} onChange={setOrgLinks} />
+            {orgLinksMsg && <p className="text-[12px] mb-2" style={{ ...body, color: orgLinksMsg.ok ? T.good : T.alert }}>{orgLinksMsg.text}</p>}
+            <div className="mb-6">
+              <PrimaryButton onClick={handleSaveOrgLinks} disabled={orgLinksSaving}>{orgLinksSaving ? "Saving…" : "Save Links"}</PrimaryButton>
             </div>
           </>
         )}
@@ -9562,6 +9696,7 @@ export default function App() {
         venueMode={venueMode}
         ownerUid={user.uid}
         defaultHostName={profile.organizerName || (allMyEvents || []).find((e) => e.isMajor && e.hostName)?.hostName || profile.name || ""}
+        hostLinks={profile.organizerLinks || null}
         payoutsEnabled={!!profile.payoutsEnabled}
         savedPackingLists={Array.isArray(profile.savedPackingLists) ? profile.savedPackingLists : []}
         existing={editingEvent}
