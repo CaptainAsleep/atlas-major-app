@@ -4996,6 +4996,10 @@ const MAX_SAVED_PACKING_LISTS = 20;
 //   { emergencyContact: bool, teamAffiliation: bool,
 //     sections: [{ id, title, questions: [{ id, type, label, help, required,
 //       options?: [{ id, label }],
+//       tickLabel?: "I Understand",   (must-tick only: the checkbox's text)
+//       guestOnly?: true,             (skipped in the app, which already
+//                                      knows it, e.g. name or email; asked
+//                                      on guest checkout only)
 //       showIf?: { kind: "answer", questionId, optionId }
 //              | { kind: "role", roleKeys: [...] }
 //              | { kind: "addon", addonId } }] }] }
@@ -5011,7 +5015,7 @@ const REG_MAX_SECTIONS = 12;
 const REG_MAX_QUESTIONS = 60;
 const REG_MAX_OPTIONS = 30;
 const newRegId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-const blankRegQuestion = () => ({ id: newRegId(), type: "short", label: "", help: "", required: true, options: [], showIf: null });
+const blankRegQuestion = () => ({ id: newRegId(), type: "short", label: "", help: "", required: true, options: [], tickLabel: "", guestOnly: false, showIf: null });
 
 function registrationToForm(reg) {
   const r = reg && typeof reg === "object" ? reg : {};
@@ -5028,6 +5032,8 @@ function registrationToForm(reg) {
         help: q.help || "",
         required: q.type === "agree" ? true : !!q.required,
         options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ id: o.id || newRegId(), label: o.label || "" })),
+        tickLabel: q.tickLabel || "",
+        guestOnly: !!q.guestOnly,
         showIf: q.showIf || null,
       })),
     })),
@@ -5046,7 +5052,7 @@ function normalizeRegistration(form, ctx) {
     const questions = [];
     (s.questions || []).forEach((q) => {
       if (count >= REG_MAX_QUESTIONS) return;
-      const label = (q.label || "").trim().slice(0, 200);
+      const label = (q.label || "").trim().slice(0, 500); // long acknowledgements, e.g. RealSim's muzzle rule
       if (!label) return;
       const isChoice = REG_CHOICE_TYPES.has(q.type);
       const options = isChoice
@@ -5055,6 +5061,8 @@ function normalizeRegistration(form, ctx) {
       if (isChoice && options.length === 0) return;
       const out = { id: q.id, type: q.type, label, help: (q.help || "").trim().slice(0, 300), required: q.type === "agree" ? true : !!q.required };
       if (isChoice) out.options = options;
+      if (q.type === "agree") out.tickLabel = (q.tickLabel || "").trim().slice(0, 60) || "I agree";
+      if (q.guestOnly) out.guestOnly = true;
       out.showIf = q.showIf || null;
       questions.push(out);
       count += 1;
@@ -5175,7 +5183,7 @@ function RegistrationEditor({ form, onChange, roles, addons }) {
   return (
     <div>
       <p className="text-[13px] mb-4" style={{ ...body, color: T.ashDim }}>
-        Questions every ticket holder answers at checkout. A parent buying 3 tickets fills this in once per player. Answers are deleted 6 months after the event.
+        Questions every ticket holder answers at checkout. A parent buying 3 tickets fills this in once per player. Answers are deleted 6 months after the event. Name and email are always collected, so you don't need to ask for them.
       </p>
 
       <div className="text-[10px] font-semibold uppercase mb-2" style={labelStyle}>Built in</div>
@@ -5237,6 +5245,14 @@ function RegistrationEditor({ form, onChange, roles, addons }) {
                 </div>
                 <input value={q.help} onChange={(e) => setQ(si, qi, { help: e.target.value })} placeholder="Help text (optional)"
                   className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
+                {q.type === "agree" && (
+                  <input value={q.tickLabel} onChange={(e) => setQ(si, qi, { tickLabel: e.target.value.slice(0, 60) })} placeholder="Checkbox text, e.g. I Understand (default: I agree)"
+                    className="w-full mt-2 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
+                )}
+                <label className="flex items-center gap-1.5 mt-2 text-[12px]" style={{ ...body, color: T.ashDim, minHeight: 32 }}>
+                  <input type="checkbox" checked={q.guestOnly} onChange={(e) => setQ(si, qi, { guestOnly: e.target.checked })} />
+                  Guest checkout only <span style={{ color: T.ashFaint }}>(the app already knows it, like name or email)</span>
+                </label>
                 {isChoice && (
                   <div className="mt-2">
                     {q.options.map((o, oi) => (
