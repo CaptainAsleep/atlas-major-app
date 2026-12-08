@@ -478,7 +478,7 @@ function normalizeWebUrl(raw) {
 }
 
 // Organizer / event links (2026-12-07, scope: claude/atlas-major-event-rules-links-scope.md).
-// Same fixed set + one custom link as team links in the player app, stored as
+// Fixed set + any number of labelled custom links, stored as
 // a `links` map. Organizer links live on owners/{uid}.organizerLinks and are
 // copied onto each event as hostLinks (players can't read owners docs);
 // links for one event only are event.links.
@@ -489,11 +489,18 @@ const LINK_FIELDS = [
   { key: "instagram", label: "Instagram", placeholder: "Instagram profile" },
   { key: "youtube", label: "YouTube", placeholder: "YouTube channel" },
 ];
+// Custom links (2026-12-08, Luke): any number of labelled links, e.g.
+// "Night Vision Rentals" or "Shop Apparel", saved as links.custom
+// [{ label, url }]. Events saved before then have a single links.other
+// { label, url }; it's read in as the first custom row and saved back as
+// custom, so `other` disappears on the next save.
+const MAX_CUSTOM_LINKS = 10;
 function linksToForm(links) {
   const v = {};
   LINK_FIELDS.forEach((f) => { v[f.key] = links?.[f.key] || ""; });
-  v.otherLabel = links?.other?.label || "";
-  v.otherUrl = links?.other?.url || "";
+  const custom = Array.isArray(links?.custom) ? links.custom : [];
+  const legacy = links?.other?.url ? [links.other] : [];
+  v.custom = [...legacy, ...custom].map((l) => ({ label: l?.label || "", url: l?.url || "" }));
   return v;
 }
 // -> { links } (null when empty) or { error }
@@ -504,26 +511,48 @@ function linksFromForm(v) {
     if (url === null) return { error: `${f.label} link doesn't look like a valid web address.` };
     if (url) out[f.key] = url;
   }
-  const other = normalizeWebUrl(v?.otherUrl);
-  if (other === null) return { error: "The other link doesn't look like a valid web address." };
-  if (other) out.other = { label: String(v?.otherLabel || "").trim().slice(0, 30) || "Link", url: other };
+  const custom = [];
+  for (const row of (v?.custom || [])) {
+    const label = String(row?.label || "").trim().slice(0, 30);
+    const url = normalizeWebUrl(row?.url);
+    if (url === null) return { error: `${label || "A custom"} link doesn't look like a valid web address.` };
+    if (!url) {
+      if (label) return { error: `Add a web address for "${label}", or remove that row.` };
+      continue;
+    }
+    if (!label) return { error: "Each custom link needs a label, like “Night Vision Rentals”." };
+    if (custom.length < MAX_CUSTOM_LINKS) custom.push({ label, url });
+  }
+  if (custom.length) out.custom = custom;
   return { links: Object.keys(out).length ? out : null };
 }
 function LinksForm({ value, onChange }) {
   const set = (k, val) => onChange({ ...value, [k]: val });
+  const custom = value.custom || [];
+  const setRow = (i, patch) => set("custom", custom.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   return (
     <div className="mb-2">
       {LINK_FIELDS.map((f) => (
         <TextField key={f.key} label={f.label} value={value[f.key] || ""} onChange={(val) => set(f.key, val)} placeholder={f.placeholder} />
       ))}
-      <div className="flex gap-2">
-        <div style={{ width: "38%" }}>
-          <TextField label="Other (label)" value={value.otherLabel || ""} onChange={(val) => set("otherLabel", val.slice(0, 30))} placeholder="Gear guide" />
+      <label className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Other links</label>
+      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>Rentals, apparel, a gear guide. Each shows as its own button.</p>
+      {custom.map((r, i) => (
+        <div key={i} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+          <div className="flex gap-2 mb-2">
+            <input value={r.label} onChange={(e) => setRow(i, { label: e.target.value.slice(0, 30) })} placeholder="Label, e.g. Night Vision Rentals"
+              className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+            <button onClick={() => set("custom", custom.filter((_, j) => j !== i))} aria-label="Remove link" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+              <Trash2 size={14} color={T.alert} />
+            </button>
+          </div>
+          <input value={r.url} onChange={(e) => setRow(i, { url: e.target.value })} placeholder="https://…" inputMode="url" autoCapitalize="none"
+            className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
         </div>
-        <div className="flex-1">
-          <TextField label="Other link" value={value.otherUrl || ""} onChange={(val) => set("otherUrl", val)} placeholder="https://…" />
-        </div>
-      </div>
+      ))}
+      {custom.length < MAX_CUSTOM_LINKS && (
+        <button onClick={() => set("custom", [...custom, { label: "", url: "" }])} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add link</button>
+      )}
     </div>
   );
 }
