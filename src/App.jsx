@@ -4030,7 +4030,12 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       rules: rulesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 60),
       links: linksFromForm(eventLinks).links || null,
       hostLinks: hostLinks && Object.keys(hostLinks).length ? hostLinks : null,
-      feeModel,
+      // Once booked, the fee model is locked (firestore.rules rejects any
+      // change). Events made before per-event fees (2026-11-23) have no
+      // feeModel stored, and writing the "absorb" default onto them counts
+      // as a change, so every save failed (Operation Ruskin Retake,
+      // 2026-12-08). Locked = don't send it; the stored value stays as is.
+      ...(feeLocked ? {} : { feeModel }),
       fieldName: venueName.trim(),
       venueName: venueName.trim(),
       venueFieldId: venueFieldId || null,
