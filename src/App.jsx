@@ -177,6 +177,10 @@ function distanceMiles(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// "0", "$0", "0.00" or "free": an add-on that's deliberately free.
+function isFreeAddonPrice(str) {
+  return /^\s*(\$?\s*0+(\.0+)?|free)\s*$/i.test(str || "");
+}
 function parsePrice(str) {
   const m = (str || "").match(/[\d.]+/);
   return m ? parseFloat(m[0]) : null;
@@ -3828,9 +3832,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     id: r.id, name: r.name || "", price: r.priceCents != null ? String(r.priceCents / 100) : "",
     includes: r.includes || "", availability: r.availability || "",
     quantity: r.quantity != null ? String(r.quantity) : "", maxPerPerson: r.maxPerPerson != null && r.maxPerPerson !== 1 ? String(r.maxPerPerson) : "",
+    allowedRoleKeys: Array.isArray(r.allowedRoleKeys) ? r.allowedRoleKeys : [],
   }));
   const [addons, setAddons] = useState(toAddonRows(existing?.rentals));
-  const addAddon = () => setAddons([...addons, { id: `rental_${Date.now()}_${addons.length}`, name: "", price: "", includes: "", availability: "", quantity: "", maxPerPerson: "" }]);
+  const addAddon = () => setAddons([...addons, { id: `rental_${Date.now()}_${addons.length}`, name: "", price: "", includes: "", availability: "", quantity: "", maxPerPerson: "", allowedRoleKeys: [] }]);
   const updateAddon = (i, key, value) => {
     const next = [...addons];
     next[i] = { ...next[i], [key]: value };
@@ -4126,20 +4131,28 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           }),
         }))
         .filter((g) => g.label && g.choices.length > 0)],
+      // Free add-ons (2026-12-08, Blank Fire) are kept only when the price
+      // says so ("0", "$0" or "Free"), so a row with the price left blank is
+      // still dropped. Players can't pick a free add-on until checkout
+      // supports it (Phase B); the player app and server skip them until then.
+      // allowedRoleKeys: only players on those roles can add it (empty =
+      // everyone); enforced at checkout in Phase B.
       rentals: addons
-        .filter((r) => r.name.trim() && (parsePrice(r.price) || 0) > 0)
+        .filter((r) => r.name.trim() && ((parsePrice(r.price) || 0) > 0 || isFreeAddonPrice(r.price)))
         .map((r) => {
           const priceCents = Math.round((parsePrice(r.price) || 0) * 100);
+          const roleKeys = (r.allowedRoleKeys || []).filter((k) => regCtx.roleKeys.has(k));
           // `price` is the display text the player app shows next to the
           // item (same as a field rental's); priceCents is what's charged.
           const stock = parseInt(r.quantity, 10);
           const perPerson = parseInt(r.maxPerPerson, 10);
           return {
-            id: r.id, name: r.name.trim(), price: `$${priceCents % 100 === 0 ? priceCents / 100 : (priceCents / 100).toFixed(2)}`, priceCents,
+            id: r.id, name: r.name.trim(), price: priceCents === 0 ? "Free" : `$${priceCents % 100 === 0 ? priceCents / 100 : (priceCents / 100).toFixed(2)}`, priceCents,
             includes: r.includes.trim(), availability: r.availability.trim(),
             // Same rule as a field's rentals: blank stock = unlimited.
             quantity: Number.isInteger(stock) && stock >= 0 ? stock : null,
             maxPerPerson: Number.isInteger(perPerson) && perPerson >= 1 ? Math.min(perPerson, 50) : 1,
+            allowedRoleKeys: roleKeys.length ? roleKeys : null,
           };
         }),
     } : {}),
@@ -4787,7 +4800,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
             <div className="flex gap-2 mb-2">
               <input value={r.name} onChange={(e) => updateAddon(i, "name", e.target.value)} placeholder="Add-on name"
                 className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-              <input value={r.price} onChange={(e) => updateAddon(i, "price", e.target.value)} placeholder="$30"
+              <input value={r.price} onChange={(e) => updateAddon(i, "price", e.target.value)} placeholder="$30 / Free"
                 className="w-20 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
               <button onClick={() => removeAddon(i)} className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
                 <Trash2 size={14} color={T.alert} />
@@ -4809,6 +4822,28 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
                   className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
               </label>
             </div>
+            {regRoles.length > 0 && (
+              <div className="mt-2">
+                <span className="text-[9px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>
+                  Only for these roles {(r.allowedRoleKeys || []).length === 0 ? "· none ticked = everyone" : ""}
+                </span>
+                <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                  {regRoles.map((role) => (
+                    <label key={role.key} className="flex items-center gap-1.5 text-[12px]" style={{ ...body, color: T.ashDim, minHeight: 32 }}>
+                      <input type="checkbox" checked={(r.allowedRoleKeys || []).includes(role.key)} onChange={(e) => {
+                        const keys = new Set(r.allowedRoleKeys || []);
+                        if (e.target.checked) keys.add(role.key); else keys.delete(role.key);
+                        updateAddon(i, "allowedRoleKeys", regRoles.map((x) => x.key).filter((k) => keys.has(k)));
+                      }} />
+                      {role.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            {isFreeAddonPrice(r.price) && (
+              <p className="text-[11px] mt-1.5" style={{ ...body, color: T.ashFaint }}>Free add-ons show to players once free picks are supported at checkout.</p>
+            )}
             {(() => {
               const stock = parseInt(r.quantity, 10);
               const sold = addonSold[r.id] || 0;
