@@ -5096,7 +5096,7 @@ function normalizeRegistration(form, ctx) {
       if (isChoice && options.length === 0) return;
       const out = { id: q.id, type: q.type, label, help: (q.help || "").trim().slice(0, 300), required: q.type === "agree" ? true : !!q.required };
       if (isChoice) out.options = options;
-      if (q.type === "agree") out.tickLabel = (q.tickLabel || "").trim().slice(0, 60) || "I agree";
+      if (q.type === "agree") out.tickLabel = (q.tickLabel || "").trim().slice(0, 120) || "I agree";
       if (q.guestOnly) out.guestOnly = true;
       out.showIf = q.showIf || null;
       questions.push(out);
@@ -5281,7 +5281,7 @@ function RegistrationEditor({ form, onChange, roles, addons }) {
                 <input value={q.help} onChange={(e) => setQ(si, qi, { help: e.target.value })} placeholder="Help text (optional)"
                   className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
                 {q.type === "agree" && (
-                  <input value={q.tickLabel} onChange={(e) => setQ(si, qi, { tickLabel: e.target.value.slice(0, 60) })} placeholder="Checkbox text, e.g. I Understand (default: I agree)"
+                  <input value={q.tickLabel} onChange={(e) => setQ(si, qi, { tickLabel: e.target.value.slice(0, 120) })} placeholder="Checkbox text, e.g. I Understand (default: I agree)"
                     className="w-full mt-2 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
                 )}
                 <label className="flex items-center gap-1.5 mt-2 text-[12px]" style={{ ...body, color: T.ashDim, minHeight: 32 }}>
