@@ -3641,7 +3641,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   // Majors get a Packing List step (2026-11-28) before Review.
   // Majors get their own Teams step (teams, roles, other questions,
   // add-ons — moved off Tickets 2026-11-28) and a Packing List step.
-  const EDIT_STEPS = venueMode ? ["Basics", "Tickets", "Teams", "Details", "Packing", "Review"] : ["Basics", "Tickets", "Details", "Review"];
+  const EDIT_STEPS = venueMode ? ["Basics", "Tickets", "Teams", "Form", "Details", "Packing", "Review"] : ["Basics", "Tickets", "Details", "Review"];
   const [step, setStep] = useState(0);
   const editorScrollRef = useRef(null);
   useEffect(() => { if (editorScrollRef.current) editorScrollRef.current.scrollTop = 0; }, [step]);
@@ -3759,6 +3759,8 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   // Event rules + event-only links (Majors, 2026-12-07).
   const [rulesText, setRulesText] = useState((existing?.rules || []).join("\n"));
   const [eventLinks, setEventLinks] = useState(() => linksToForm(existing?.links));
+  // Registration questions (Form step). See RegistrationEditor.
+  const [regForm, setRegForm] = useState(() => registrationToForm(existing?.registration));
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl || null);
   const [waiverText, setWaiverText] = useState(existing?.waiver?.text || "");
   // Packing List (Majors, 2026-11-28). Edited as sections of rows; saved
@@ -3865,6 +3867,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     startTime: existing?.startTime || "", endTime: existing?.endTime || "", briefingTime: existing?.briefingTime || "", price: existing?.price || "", maxCapacity: existing?.maxCapacity || "",
     type: existing?.type || "OUTDOOR", description: existing?.description || "", imageUrl: existing?.imageUrl || null,
   });
+  // Roles and add-ons a registration follow-up can point at.
+  const regRoles = teamsRoles.roles.filter((r) => r.label.trim()).map((r) => ({ key: r.key, label: r.label.trim() }));
+  const regAddons = addons.filter((a) => a.name.trim()).map((a) => ({ id: a.id, name: a.name.trim() }));
+  const regCtx = { roleKeys: new Set(regRoles.map((r) => r.key)), addonIds: new Set(regAddons.map((a) => a.id)) };
+  const registrationNormalized = normalizeRegistration(regForm, regCtx);
   const hasChanges = !existing ||
     JSON.stringify(maps) !== JSON.stringify(Array.isArray(existing?.maps) ? existing.maps : []) ||
     title !== snapshot.title || date !== snapshot.date || endDate !== snapshot.endDate ||
@@ -3886,7 +3893,8 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       JSON.stringify(groups) !== JSON.stringify(toGroupRows(initialTr.questions)) ||
       JSON.stringify(teamsRoles) !== JSON.stringify(initialTr) ||
       rulesText !== (existing?.rules || []).join("\n") ||
-      JSON.stringify(eventLinks) !== JSON.stringify(linksToForm(existing?.links))
+      JSON.stringify(eventLinks) !== JSON.stringify(linksToForm(existing?.links)) ||
+      JSON.stringify(registrationNormalized) !== JSON.stringify(normalizeRegistration(registrationToForm(existing?.registration), regCtx))
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
     (venueMode && packingChanged) ||
@@ -4029,6 +4037,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       // because players can't read owners docs.
       rules: rulesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 60),
       links: linksFromForm(eventLinks).links || null,
+      registration: registrationNormalized,
       hostLinks: hostLinks && Object.keys(hostLinks).length ? hostLinks : null,
       // Once booked, the fee model is locked (firestore.rules rejects any
       // change). Events made before per-event fees (2026-11-23) have no
@@ -4237,7 +4246,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [publishNotice, setPublishNotice] = useState("");
 
   const stepTitles = venueMode
-    ? ["The basics", "Tickets & capacity", "Teams, roles & add-ons", "Details & waiver", "Packing list", "Review & publish"]
+    ? ["The basics", "Tickets & capacity", "Teams, roles & add-ons", "Registration questions", "Details & waiver", "Packing list", "Review & publish"]
     : ["The basics", "Tickets & capacity", "Details & waiver", "Review & publish"];
   const summaryRows = [
     ["Name", title || "—"],
@@ -4248,6 +4257,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDateLabel} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
     ...(venueMode && venueNeedsApproval ? [["Check-in", effectiveCheckInBy === "venue" ? venueField.name : effectiveCheckInBy === "both" ? `You and ${venueField.name}` : "You"]] : []),
+    ...(venueMode ? [["Registration", registrationNormalized ? [registrationNormalized.emergencyContact ? "Emergency contact" : null, registrationNormalized.teamAffiliation ? "Pair-up" : null, (() => { const n = registrationNormalized.sections.reduce((k, s) => k + s.questions.length, 0); return n ? `${n} question${n === 1 ? "" : "s"}` : null; })()].filter(Boolean).join(" · ") : "None"]] : []),
     ...(venueMode ? [["Packing list", packingNormalized ? (() => { const n = packingCounts(packingNormalized); return `${n.required} required · ${n.optional} optional`; })() : "None"]] : []),
     ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
     ["Check-in patch", patchImageUrl ? "Yes" : "None"],
@@ -4270,14 +4280,22 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         </button>
       </div>
 
-      <div className="grid gap-1.5 px-5 pt-4" style={{ gridTemplateColumns: `repeat(${EDIT_STEPS.length}, minmax(0, 1fr))` }}>
+      {/* More than 6 steps don't fit as labels on a 390px phone (each cell is
+          ~45px), so the long editor shows numbers under the bars and names
+          only the current step on the line below. */}
+      <div className={`grid px-5 pt-4 ${EDIT_STEPS.length > 6 ? "gap-1" : "gap-1.5"}`} style={{ gridTemplateColumns: `repeat(${EDIT_STEPS.length}, minmax(0, 1fr))` }}>
         {EDIT_STEPS.map((label, i) => (
-          <button key={label} onClick={() => setStep(i)} className="text-left" style={{ minHeight: 36 }} aria-current={step === i ? "step" : undefined}>
+          <button key={label} onClick={() => setStep(i)} className="text-left" style={{ minHeight: EDIT_STEPS.length > 6 ? 40 : 36 }} aria-current={step === i ? "step" : undefined} aria-label={`Step ${i + 1}: ${label}`}>
             <div style={{ height: 4, borderRadius: 2, background: i <= step ? T.accent : T.line }} />
-            <div className="text-[10px] font-semibold uppercase mt-1.5" style={{ ...mono, letterSpacing: "0.08em", color: i === step ? T.ash : i < step ? T.ashDim : T.ashFaint }}>{label}</div>
+            <div className="text-[10px] font-semibold uppercase mt-1.5" style={{ ...mono, letterSpacing: "0.08em", color: i === step ? (EDIT_STEPS.length > 6 ? T.accent : T.ash) : i < step ? T.ashDim : T.ashFaint }}>{EDIT_STEPS.length > 6 ? String(i + 1) : label}</div>
           </button>
         ))}
       </div>
+      {EDIT_STEPS.length > 6 && (
+        <div className="px-5 text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.08em", color: T.ashDim }}>
+          Step {step + 1} of {EDIT_STEPS.length} · {EDIT_STEPS[step]}
+        </div>
+      )}
 
       <div className="px-5 pt-4" style={{ maxWidth: "100%" }}>
         <div className="text-[32px] font-bold uppercase leading-none mb-5" style={{ ...cond, color: T.ash }}>{stepTitles[step]}</div>
@@ -4677,7 +4695,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           <button onClick={addGroup} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Question</button>
         </div>
         <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          Anything else players answer when they book, like attendee type or weapon class. Each question gets one answer per booking.
+          Priced or capped picks, like attendee type or weapon class. Each gets one answer per booking. For sign-up info like emergency contacts or sniper questions, use the Form step.
         </p>
         {groups.map((g, gi) => {
           const groupLocked = lockedIds.has(g.id);
@@ -4776,6 +4794,10 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         </>
         )}
         </>)}
+
+        {EDIT_STEPS[step] === "Form" && (
+          <RegistrationEditor form={regForm} onChange={setRegForm} roles={regRoles} addons={regAddons} />
+        )}
 
         {EDIT_STEPS[step] === "Details" && (<>
         <TextField label="Event Description" value={description} onChange={setDescription} rows={4} placeholder="Describe your event schedule, briefing instructions, game modes, and parking locations." />
@@ -4939,6 +4961,282 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
 // required). Saved lists live on the organizer's own owners/{uid} doc
 // (savedPackingLists, max 20), so a series can reuse last event's list.
 const MAX_SAVED_PACKING_LISTS = 20;
+// ── Registration questions (the "Form" step) ─────────────────────────
+// Saved on the event as `registration`. Players answer it once per ticket
+// at checkout (Phase B). Shape:
+//   { emergencyContact: bool, teamAffiliation: bool,
+//     sections: [{ id, title, questions: [{ id, type, label, help, required,
+//       options?: [{ id, label }],
+//       showIf?: { kind: "answer", questionId, optionId }
+//              | { kind: "role", roleKeys: [...] }
+//              | { kind: "addon", addonId } }] }] }
+// null when nothing is set up. Answers will be deleted 6 months after the
+// event (Luke, 2026-12-08); that cleanup job is Phase B.
+const REG_TYPES = [
+  ["short", "Short answer"], ["long", "Paragraph"], ["email", "Email"], ["phone", "Phone"],
+  ["date", "Date"], ["dropdown", "Dropdown"], ["single", "Pick one"], ["multi", "Pick any"],
+  ["agree", "Must tick to agree"],
+];
+const REG_CHOICE_TYPES = new Set(["dropdown", "single", "multi"]);
+const REG_MAX_SECTIONS = 12;
+const REG_MAX_QUESTIONS = 60;
+const REG_MAX_OPTIONS = 30;
+const newRegId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const blankRegQuestion = () => ({ id: newRegId(), type: "short", label: "", help: "", required: true, options: [], showIf: null });
+
+function registrationToForm(reg) {
+  const r = reg && typeof reg === "object" ? reg : {};
+  return {
+    emergencyContact: !!r.emergencyContact,
+    teamAffiliation: !!r.teamAffiliation,
+    sections: (Array.isArray(r.sections) ? r.sections : []).map((s) => ({
+      id: s.id || newRegId(),
+      title: s.title || "",
+      questions: (Array.isArray(s.questions) ? s.questions : []).map((q) => ({
+        id: q.id || newRegId(),
+        type: REG_TYPES.some(([t]) => t === q.type) ? q.type : "short",
+        label: q.label || "",
+        help: q.help || "",
+        required: q.type === "agree" ? true : !!q.required,
+        options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ id: o.id || newRegId(), label: o.label || "" })),
+        showIf: q.showIf || null,
+      })),
+    })),
+  };
+}
+
+// Form state -> what's saved. ctx = { roleKeys: Set, addonIds: Set } so a
+// follow-up pointing at a role/add-on/answer that no longer exists falls
+// back to "always show" instead of hiding the question for good.
+function normalizeRegistration(form, ctx) {
+  const roleKeys = ctx?.roleKeys || new Set();
+  const addonIds = ctx?.addonIds || new Set();
+  const sections = [];
+  let count = 0;
+  (form?.sections || []).slice(0, REG_MAX_SECTIONS).forEach((s) => {
+    const questions = [];
+    (s.questions || []).forEach((q) => {
+      if (count >= REG_MAX_QUESTIONS) return;
+      const label = (q.label || "").trim().slice(0, 200);
+      if (!label) return;
+      const isChoice = REG_CHOICE_TYPES.has(q.type);
+      const options = isChoice
+        ? (q.options || []).map((o) => ({ id: o.id, label: (o.label || "").trim().slice(0, 120) })).filter((o) => o.label).slice(0, REG_MAX_OPTIONS)
+        : [];
+      if (isChoice && options.length === 0) return;
+      const out = { id: q.id, type: q.type, label, help: (q.help || "").trim().slice(0, 300), required: q.type === "agree" ? true : !!q.required };
+      if (isChoice) out.options = options;
+      out.showIf = q.showIf || null;
+      questions.push(out);
+      count += 1;
+    });
+    if (questions.length) sections.push({ id: s.id, title: (s.title || "").trim().slice(0, 80), questions });
+  });
+  // Second pass for answer follow-ups: the question they hang off must
+  // still exist, be a choice question, and still have that option.
+  const byId = {};
+  sections.forEach((s) => s.questions.forEach((q) => { byId[q.id] = q; }));
+  sections.forEach((s) => s.questions.forEach((q) => {
+    const c = q.showIf;
+    let ok = false;
+    if (c?.kind === "answer") {
+      const src = byId[c.questionId];
+      ok = !!src && src.id !== q.id && !!src.options?.some((o) => o.id === c.optionId);
+    } else if (c?.kind === "role") {
+      const keys = (c.roleKeys || []).filter((k) => roleKeys.has(k));
+      ok = keys.length > 0;
+      if (ok) q.showIf = { kind: "role", roleKeys: keys };
+    } else if (c?.kind === "addon") {
+      ok = addonIds.has(c.addonId);
+    }
+    if (!ok) q.showIf = null;
+    else if (c.kind === "answer") q.showIf = { kind: "answer", questionId: c.questionId, optionId: c.optionId };
+    else if (c.kind === "addon") q.showIf = { kind: "addon", addonId: c.addonId };
+  }));
+  if (!form?.emergencyContact && !form?.teamAffiliation && sections.length === 0) return null;
+  return { emergencyContact: !!form.emergencyContact, teamAffiliation: !!form.teamAffiliation, sections };
+}
+
+function RegistrationEditor({ form, onChange, roles, addons }) {
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash };
+  const labelStyle = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
+  const sections = form.sections;
+  const total = sections.reduce((n, s) => n + s.questions.length, 0);
+  const setSections = (next) => onChange({ ...form, sections: next });
+  const setSection = (si, patch) => setSections(sections.map((s, i) => (i === si ? { ...s, ...patch } : s)));
+  const setQ = (si, qi, patch) => setSection(si, { questions: sections[si].questions.map((q, j) => (j === qi ? { ...q, ...patch } : q)) });
+  const moveIn = (list, i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= list.length) return list;
+    const next = [...list];
+    [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  };
+  const addSection = () => setSections([...sections, { id: newRegId(), title: "", questions: [blankRegQuestion()] }]);
+  // Choice questions anywhere on the form can drive a follow-up.
+  const choiceQs = [];
+  sections.forEach((s) => s.questions.forEach((q) => {
+    if (REG_CHOICE_TYPES.has(q.type) && q.label.trim() && q.options.some((o) => o.label.trim())) choiceQs.push(q);
+  }));
+
+  const Switch = ({ on, onToggle, title, sub }) => (
+    <button onClick={onToggle} className="w-full flex items-start gap-3 p-3 mb-2 text-left" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }} role="switch" aria-checked={on}>
+      <span className="flex-shrink-0 mt-0.5" style={{ width: 36, height: 22, borderRadius: 11, background: on ? T.accent : T.line, position: "relative", transition: "background 120ms" }}>
+        <span style={{ position: "absolute", top: 3, left: on ? 17 : 3, width: 16, height: 16, borderRadius: 8, background: on ? T.onAccent : T.ashDim, transition: "left 120ms" }} />
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[14px] font-semibold" style={{ ...body, color: T.ash }}>{title}</span>
+        <span className="block text-[12px] mt-0.5" style={{ ...body, color: T.ashFaint }}>{sub}</span>
+      </span>
+    </button>
+  );
+
+  const showIfEditor = (si, qi, q) => {
+    const c = q.showIf;
+    const kind = c?.kind || "always";
+    const srcOptions = c?.kind === "answer" ? (choiceQs.find((x) => x.id === c.questionId)?.options || []).filter((o) => o.label.trim()) : [];
+    const otherChoiceQs = choiceQs.filter((x) => x.id !== q.id);
+    return (
+      <div className="mt-2">
+        <span className="text-[9px] font-semibold uppercase block mb-1" style={labelStyle}>Show this question</span>
+        <select value={kind} onChange={(e) => {
+          const k = e.target.value;
+          setQ(si, qi, { showIf: k === "always" ? null : k === "answer" ? { kind: "answer", questionId: otherChoiceQs[0]?.id || "", optionId: "" } : k === "role" ? { kind: "role", roleKeys: [] } : { kind: "addon", addonId: addons[0]?.id || "" } });
+        }} className="w-full px-2.5 py-2 text-[12px] outline-none" style={inputStyle}>
+          <option value="always">Always</option>
+          {otherChoiceQs.length > 0 && <option value="answer">Only after a certain answer</option>}
+          {roles.length > 0 && <option value="role">Only for certain roles</option>}
+          {addons.length > 0 && <option value="addon">Only when an add-on is picked</option>}
+        </select>
+        {kind === "answer" && (
+          <div className="flex gap-2 mt-2">
+            <select value={c.questionId} onChange={(e) => setQ(si, qi, { showIf: { kind: "answer", questionId: e.target.value, optionId: "" } })} className="flex-1 min-w-0 px-2.5 py-2 text-[12px] outline-none" style={inputStyle}>
+              <option value="">Pick a question…</option>
+              {otherChoiceQs.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+            </select>
+            <select value={c.optionId} onChange={(e) => setQ(si, qi, { showIf: { ...c, optionId: e.target.value } })} className="flex-1 min-w-0 px-2.5 py-2 text-[12px] outline-none" style={inputStyle}>
+              <option value="">is answered…</option>
+              {srcOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+            </select>
+          </div>
+        )}
+        {kind === "role" && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
+            {roles.map((r) => (
+              <label key={r.key} className="flex items-center gap-1.5 text-[12px]" style={{ ...body, color: T.ashDim, minHeight: 32 }}>
+                <input type="checkbox" checked={(c.roleKeys || []).includes(r.key)} onChange={(e) => {
+                  const keys = new Set(c.roleKeys || []);
+                  if (e.target.checked) keys.add(r.key); else keys.delete(r.key);
+                  setQ(si, qi, { showIf: { kind: "role", roleKeys: [...keys] } });
+                }} />
+                {r.label}
+              </label>
+            ))}
+          </div>
+        )}
+        {kind === "addon" && (
+          <select value={c.addonId} onChange={(e) => setQ(si, qi, { showIf: { kind: "addon", addonId: e.target.value } })} className="w-full mt-2 px-2.5 py-2 text-[12px] outline-none" style={inputStyle}>
+            {addons.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div>
+      <p className="text-[13px] mb-4" style={{ ...body, color: T.ashDim }}>
+        Questions every ticket holder answers at checkout. A parent buying 3 tickets fills this in once per player. Answers are deleted 6 months after the event.
+      </p>
+
+      <div className="text-[10px] font-semibold uppercase mb-2" style={labelStyle}>Built in</div>
+      <Switch on={form.emergencyContact} onToggle={() => onChange({ ...form, emergencyContact: !form.emergencyContact })}
+        title="Emergency contact" sub="Name, phone number and relationship. Required when on." />
+      <Switch on={form.teamAffiliation} onToggle={() => onChange({ ...form, teamAffiliation: !form.teamAffiliation })}
+        title="Team or friends to be paired with" sub="Optional free text, e.g. “WhiteHorse”. Shows on your roster so you can group people." />
+
+      <div className="flex items-center justify-between mt-5 mb-2">
+        <div className="text-[10px] font-semibold uppercase" style={labelStyle}>Your questions{total ? ` · ${total}` : ""}</div>
+        {sections.length < REG_MAX_SECTIONS && (
+          <button onClick={addSection} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add section</button>
+        )}
+      </div>
+      {sections.length === 0 && (
+        <p className="text-[12px] mb-3" style={{ ...body, color: T.ashFaint }}>
+          No questions yet. Add a section, like “Player info” or “Sniper questions”.
+        </p>
+      )}
+
+      {sections.map((s, si) => (
+        <div key={s.id} className="mb-4 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
+          <div className="flex gap-2 mb-3">
+            <input value={s.title} onChange={(e) => setSection(si, { title: e.target.value })} placeholder="Section title (optional)"
+              className="flex-1 min-w-0 px-2.5 py-2 text-[14px] font-semibold bg-transparent outline-none" style={inputStyle} />
+            <button onClick={() => setSections(moveIn(sections, si, -1))} disabled={si === 0} aria-label="Move section up" className="w-9 h-9 flex-shrink-0 flex items-center justify-center" style={{ background: T.panelAlt, borderRadius: T.rPill, opacity: si === 0 ? 0.35 : 1, color: T.ashDim }}>↑</button>
+            <button onClick={() => setSections(moveIn(sections, si, 1))} disabled={si === sections.length - 1} aria-label="Move section down" className="w-9 h-9 flex-shrink-0 flex items-center justify-center" style={{ background: T.panelAlt, borderRadius: T.rPill, opacity: si === sections.length - 1 ? 0.35 : 1, color: T.ashDim }}>↓</button>
+            <button onClick={() => setSections(sections.filter((_, i) => i !== si))} aria-label="Delete section" className="w-9 h-9 flex-shrink-0 flex items-center justify-center" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+              <Trash2 size={14} color={T.alert} />
+            </button>
+          </div>
+
+          {s.questions.map((q, qi) => {
+            const isChoice = REG_CHOICE_TYPES.has(q.type);
+            return (
+              <div key={q.id} className="mb-3 pt-3" style={{ borderTop: `1px solid ${T.line}` }}>
+                <div className="flex gap-2 mb-2">
+                  <input value={q.label} onChange={(e) => setQ(si, qi, { label: e.target.value })} placeholder={q.type === "agree" ? "e.g. I am 21 or older" : "Question"}
+                    className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
+                  <button onClick={() => setSection(si, { questions: moveIn(s.questions, qi, -1) })} disabled={qi === 0} aria-label="Move question up" className="w-9 h-9 flex-shrink-0 flex items-center justify-center" style={{ background: T.panelAlt, borderRadius: T.rPill, opacity: qi === 0 ? 0.35 : 1, color: T.ashDim }}>↑</button>
+                  <button onClick={() => setSection(si, { questions: s.questions.filter((_, j) => j !== qi) })} aria-label="Delete question" className="w-9 h-9 flex-shrink-0 flex items-center justify-center" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                    <Trash2 size={14} color={T.alert} />
+                  </button>
+                </div>
+                <div className="flex gap-2 mb-2">
+                  <select value={q.type} onChange={(e) => {
+                    const type = e.target.value;
+                    const patch = { type };
+                    if (type === "agree") patch.required = true;
+                    if (REG_CHOICE_TYPES.has(type) && q.options.length === 0) patch.options = [{ id: newRegId(), label: "" }, { id: newRegId(), label: "" }];
+                    setQ(si, qi, patch);
+                  }} className="flex-1 min-w-0 px-2.5 py-2 text-[12px] outline-none" style={inputStyle}>
+                    {REG_TYPES.map(([t, l]) => <option key={t} value={t}>{l}</option>)}
+                  </select>
+                  <label className="flex items-center gap-1.5 text-[12px] flex-shrink-0" style={{ ...body, color: q.type === "agree" ? T.ashFaint : T.ashDim }}>
+                    <input type="checkbox" checked={q.required} disabled={q.type === "agree"} onChange={(e) => setQ(si, qi, { required: e.target.checked })} />
+                    Required
+                  </label>
+                </div>
+                <input value={q.help} onChange={(e) => setQ(si, qi, { help: e.target.value })} placeholder="Help text (optional)"
+                  className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
+                {isChoice && (
+                  <div className="mt-2">
+                    {q.options.map((o, oi) => (
+                      <div key={o.id} className="flex gap-2 mb-1.5">
+                        <input value={o.label} onChange={(e) => setQ(si, qi, { options: q.options.map((x, k) => (k === oi ? { ...x, label: e.target.value } : x)) })} placeholder={`Option ${oi + 1}`}
+                          className="flex-1 min-w-0 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
+                        <button onClick={() => setQ(si, qi, { options: q.options.filter((_, k) => k !== oi) })} aria-label="Remove option" className="w-8 h-8 flex-shrink-0 flex items-center justify-center" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                          <X size={13} color={T.ashDim} />
+                        </button>
+                      </div>
+                    ))}
+                    {q.options.length < REG_MAX_OPTIONS && (
+                      <button onClick={() => setQ(si, qi, { options: [...q.options, { id: newRegId(), label: "" }] })} className="text-[12px] font-semibold" style={{ ...body, color: T.accent, minHeight: 32 }}>+ Add option</button>
+                    )}
+                  </div>
+                )}
+                {showIfEditor(si, qi, q)}
+              </div>
+            );
+          })}
+          {total < REG_MAX_QUESTIONS && (
+            <button onClick={() => setSection(si, { questions: [...s.questions, blankRegQuestion()] })} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add question</button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function PackingListEditor({ sections, onChange, ownerUid, savedLists }) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
