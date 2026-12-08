@@ -21,7 +21,7 @@ import { httpsCallable } from "firebase/functions";
 import AnalyticsSuite from "./AnalyticsSuite";
 import { MAJOR_APP } from "./appMode";
 import { normalizePackingList, parsePackingText, packingCounts, packingSignature, newPackingId, PACKING_LIMITS, hasPackingList, packingProgress, packingAttendeeKeys } from "./lib/packingList";
-import { collection, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 
 /* ---------- design tokens — same palette as the player app for immediate
@@ -8241,7 +8241,7 @@ function OwnerFeedbackSection() {
   );
 }
 
-function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, onOpenStaff, onLogout , daylight, onToggleDaylight}) {
+function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
   // Organizer-only accounts have no field fee model to show.
   const showFieldFee = isFieldOwner || !isOrganizer;
   const [rolesSaving, setRolesSaving] = useState(false);
@@ -8571,6 +8571,23 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
               style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}
             >
               <span className="text-[13px] font-medium flex items-center gap-2" style={{ ...body, color: T.ash }}><Users size={15} /> Manage Crew</span>
+              <ChevronRight size={16} color={T.ashFaint} />
+            </button>
+          </>
+        )}
+
+        {isOrganizer && onOpenDiscounts && (
+          <>
+            <Eyebrow>Discount Codes</Eyebrow>
+            <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
+              Codes players type at checkout, like a returning-player discount.
+            </p>
+            <button
+              onClick={onOpenDiscounts}
+              className="w-full mb-6 p-4 flex items-center justify-between transition-transform duration-100 active:scale-[0.98]"
+              style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}
+            >
+              <span className="text-[13px] font-medium flex items-center gap-2" style={{ ...body, color: T.ash }}><Ticket size={15} /> Manage Discount Codes</span>
               <ChevronRight size={16} color={T.ashFaint} />
             </button>
           </>
@@ -9054,6 +9071,255 @@ function OnOffSwitch({ on, onChange, disabled, label }) {
     >
       <span style={{ position: "absolute", top: 2, left: on ? 20 : 2, width: 20, height: 20, borderRadius: 999, background: on ? T.onGood : T.ashFaint, transition: "left 120ms" }} />
     </button>
+  );
+}
+
+// ── Discount codes (2026-12-08) ───────────────────────────────────────
+// owners/{uid}/discountCodes/{KEY}. KEY = the code in capitals with spaces
+// removed, so "I did OCS", "IDIDOCS" and "i did ocs" are the same code;
+// `code` keeps how the organizer typed it (in capitals) for display.
+// Private to the organizer; checkout reads it server-side (Phase B).
+// Decided 2026-12-08 (Michael):
+//   - % or $ off the WHOLE order (role prices + add-ons included); $ is per
+//     order, not per ticket. Atlas's fee is on the discounted price.
+//   - Never makes an order free: the discounted order can't go below $1.50.
+//   - maxPerPlayer counts purchases per buyer account.
+//   - A refunded/canceled booking gives its use back.
+//   - Doesn't stack with a team rate; the player gets the better one.
+//   - `uses` is kept by the server only (firestore.rules).
+const DISCOUNT_FLOOR_CENTS = 150;
+const discountKey = (code) => String(code || "").toUpperCase().replace(/ /g, "");
+const cleanDiscountCode = (code) => String(code || "").toUpperCase().replace(/[^A-Z0-9 _-]/g, "").replace(/ {2,}/g, " ").slice(0, 30);
+function discountLabel(d) {
+  if (d.kind === "percent") return `${d.percentOff}% off`;
+  const c = d.amountOffCents || 0;
+  return `$${c % 100 === 0 ? c / 100 : (c / 100).toFixed(2)} off the order`;
+}
+const blankDiscountForm = () => ({ code: "", kind: "percent", amount: "", eventIds: [], startsOn: "", endsOn: "", maxUses: "", maxPerPlayer: "1" });
+
+function DiscountCodesScreen({ uid, events, onBack }) {
+  const [codes, setCodes] = useState(null);
+  const [form, setForm] = useState(null); // null | { ...fields, editing: key|null }
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash };
+  const labelStyle = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
+
+  useEffect(() => {
+    if (!uid) return undefined;
+    return onSnapshot(collection(db, "owners", uid, "discountCodes"), (snap) => {
+      setCodes(snap.docs.map((d) => ({ key: d.id, ...d.data() })).sort((a, b) => a.key.localeCompare(b.key)));
+    }, (err) => { console.error("discount codes failed:", err); setError("Couldn't load your codes."); setCodes([]); });
+  }, [uid]);
+
+  // Your own Majors that haven't ended, plus anything a code already names.
+  const today = localDateStr();
+  const myEvents = (events || []).filter((e) => e.hostOwnerId === uid && !e.deleted && !e.canceled);
+  const eventName = (id) => myEvents.find((e) => e.id === id)?.title || "An event";
+  const pickable = (sel) => myEvents
+    .filter((e) => (e.endDate || e.date || "") >= today || sel.includes(e.id))
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+
+  const startNew = () => { setForm({ ...blankDiscountForm(), editing: null }); setError(""); setNotice(""); };
+  const startEdit = (d) => {
+    setForm({
+      code: d.code, kind: d.kind,
+      amount: d.kind === "percent" ? String(d.percentOff) : String((d.amountOffCents || 0) / 100),
+      eventIds: d.eventIds || [], startsOn: d.startsOn || "", endsOn: d.endsOn || "",
+      maxUses: d.maxUses != null ? String(d.maxUses) : "", maxPerPlayer: d.maxPerPlayer != null ? String(d.maxPerPlayer) : "",
+      editing: d.key,
+    });
+    setError(""); setNotice("");
+  };
+
+  const save = async () => {
+    const key = form.editing || discountKey(form.code);
+    const code = form.editing ? codes.find((c) => c.key === form.editing)?.code : cleanDiscountCode(form.code).trim();
+    if (!/^[A-Z0-9_-]{3,24}$/.test(key)) { setError("Codes are 3 to 24 letters or numbers (spaces, - and _ are fine)."); return; }
+    if (!form.editing && codes.some((c) => c.key === key)) { setError(`You already have ${codes.find((c) => c.key === key).code}. Edit that one instead.`); return; }
+    const n = parseFloat(form.amount);
+    let percentOff = null;
+    let amountOffCents = null;
+    if (form.kind === "percent") {
+      if (!Number.isInteger(n) || n < 1 || n > 99) { setError("Percent off has to be a whole number from 1 to 99."); return; }
+      percentOff = n;
+    } else {
+      amountOffCents = Math.round(n * 100);
+      if (!Number.isFinite(n) || amountOffCents < 1 || amountOffCents > 100000) { setError("Enter a dollar amount off, like 10."); return; }
+    }
+    if (form.startsOn && form.endsOn && form.endsOn < form.startsOn) { setError("The end date is before the start date."); return; }
+    const toLimit = (v, max) => { const x = parseInt(v, 10); return Number.isInteger(x) && x >= 1 ? Math.min(x, max) : null; };
+    const existing = form.editing ? codes.find((c) => c.key === form.editing) : null;
+    const data = {
+      code, kind: form.kind, percentOff, amountOffCents,
+      eventIds: form.eventIds.slice(0, 50),
+      startsOn: form.startsOn || null, endsOn: form.endsOn || null,
+      maxUses: toLimit(form.maxUses, 100000), maxPerPlayer: toLimit(form.maxPerPlayer, 100),
+      paused: existing ? !!existing.paused : false,
+      uses: existing ? (existing.uses || 0) : 0,
+      createdAt: existing ? existing.createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    setBusy(true); setError("");
+    try {
+      // Editing leaves uses/createdAt alone, so a sale counted by the server
+      // while the form was open isn't overwritten.
+      if (existing) {
+        const { uses, createdAt, ...rest } = data; // eslint-disable-line no-unused-vars
+        await updateDoc(doc(db, "owners", uid, "discountCodes", key), rest);
+      } else {
+        await setDoc(doc(db, "owners", uid, "discountCodes", key), data);
+      }
+      setNotice(`${code} saved.`);
+      setForm(null);
+    } catch (err) {
+      console.error("save discount code failed:", err);
+      setError("Couldn't save that code. Try again.");
+    } finally { setBusy(false); }
+  };
+
+  const togglePause = async (d) => {
+    setError(""); setNotice("");
+    try {
+      await updateDoc(doc(db, "owners", uid, "discountCodes", d.key), { paused: !d.paused, updatedAt: serverTimestamp() });
+      setNotice(d.paused ? `${d.code} is on again.` : `${d.code} is paused. Players can't use it until you turn it back on.`);
+    } catch (err) { console.error("pause discount failed:", err); setError("Couldn't change that code."); }
+  };
+  const remove = async (d) => {
+    setError(""); setNotice("");
+    try {
+      await deleteDoc(doc(db, "owners", uid, "discountCodes", d.key));
+      setConfirmDelete(null);
+      setNotice(`${d.code} deleted. Tickets already bought with it keep their discount.`);
+    } catch (err) { console.error("delete discount failed:", err); setError("Couldn't delete that code."); }
+  };
+
+  const status = (d) => {
+    if (d.paused) return ["Paused", T.ashFaint];
+    if (d.endsOn && d.endsOn < today) return ["Ended", T.ashFaint];
+    if (d.maxUses != null && (d.uses || 0) >= d.maxUses) return ["Used up", T.ashFaint];
+    if (d.startsOn && d.startsOn > today) return ["Scheduled", T.ashDim];
+    return ["Active", T.good];
+  };
+
+  return (
+    <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
+      <StaffHeader title="Discount Codes" sub="Codes players type at checkout" onBack={onBack} />
+      <div className="px-6 pt-4">
+        <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>
+          A code takes a percent or dollar amount off the whole order, including role prices and add-ons. An order never drops below $1.50. Codes don't combine with team rates; players get whichever saves more.
+        </p>
+        {notice && <p className="text-[13px] mb-3" style={{ ...body, color: T.good }}>{notice}</p>}
+        {error && !form && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+
+        {form ? (
+          <div className="p-4 mb-4" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
+            <div className="text-[15px] font-semibold mb-3" style={{ ...body, color: T.ash }}>{form.editing ? `Edit ${form.code}` : "New code"}</div>
+            <span className="text-[9px] font-semibold uppercase block mb-1" style={labelStyle}>Code</span>
+            <input value={form.code} disabled={!!form.editing} onChange={(e) => setForm({ ...form, code: cleanDiscountCode(e.target.value) })} placeholder="e.g. I DID OCS" autoCapitalize="characters"
+              className="w-full px-2.5 py-2 mb-1 text-[15px] font-semibold outline-none" style={{ ...inputStyle, ...mono, opacity: form.editing ? 0.6 : 1 }} />
+            <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>
+              {form.editing ? "A code can't be renamed. Delete it and make a new one instead." : "Players can type it in capitals or lower case, with or without the spaces."}
+            </p>
+
+            <div className="flex gap-1 mb-2 p-1" style={{ background: T.panelAlt, borderRadius: 999 }}>
+              {[["percent", "% off"], ["amount", "$ off"]].map(([k, l]) => (
+                <button key={k} onClick={() => setForm({ ...form, kind: k })} className="flex-1 py-1.5 text-[12px] font-semibold" style={{ ...body, borderRadius: 999, background: form.kind === k ? T.panel : "transparent", color: form.kind === k ? T.ash : T.ashDim, minHeight: 36 }}>{l}</button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 mb-1">
+              {form.kind === "amount" && <span className="text-[15px]" style={{ ...body, color: T.ashDim }}>$</span>}
+              <input value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value.replace(form.kind === "percent" ? /[^0-9]/g : /[^0-9.]/g, "") })} inputMode={form.kind === "percent" ? "numeric" : "decimal"} placeholder={form.kind === "percent" ? "10" : "10.00"}
+                className="w-28 px-2.5 py-2 text-[15px] outline-none" style={inputStyle} />
+              {form.kind === "percent" && <span className="text-[15px]" style={{ ...body, color: T.ashDim }}>%</span>}
+            </div>
+            <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>
+              {form.kind === "percent" ? "Off the whole order." : "Off the whole order, not each ticket."}
+            </p>
+
+            <span className="text-[9px] font-semibold uppercase block mb-1" style={labelStyle}>Events {form.eventIds.length === 0 ? "· none ticked = all your events" : ""}</span>
+            {pickable(form.eventIds).length === 0 ? (
+              <p className="text-[12px] mb-3" style={{ ...body, color: T.ashFaint }}>No upcoming events. It'll work on all of them.</p>
+            ) : (
+              <div className="mb-3">
+                {pickable(form.eventIds).map((e) => (
+                  <label key={e.id} className="flex items-center gap-2 text-[13px]" style={{ ...body, color: T.ashDim, minHeight: 36 }}>
+                    <input type="checkbox" checked={form.eventIds.includes(e.id)} onChange={(ev) => setForm({ ...form, eventIds: ev.target.checked ? [...form.eventIds, e.id] : form.eventIds.filter((x) => x !== e.id) })} />
+                    <span className="truncate">{e.title || "Untitled event"}</span>
+                    {e.date && <span className="flex-shrink-0 text-[11px]" style={{ ...mono, color: T.ashFaint }}>{e.date}</span>}
+                  </label>
+                ))}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <div className="flex-1 min-w-0"><TextField label="Starts (optional)" type="date" value={form.startsOn} onChange={(v) => setForm({ ...form, startsOn: v })} /></div>
+              <div className="flex-1 min-w-0"><TextField label="Ends (optional)" type="date" value={form.endsOn} onChange={(v) => setForm({ ...form, endsOn: v })} /></div>
+            </div>
+            <div className="flex gap-2">
+              <div className="flex-1 min-w-0"><TextField label="Total uses" value={form.maxUses} onChange={(v) => setForm({ ...form, maxUses: v.replace(/[^0-9]/g, "") })} placeholder="Unlimited" /></div>
+              <div className="flex-1 min-w-0"><TextField label="Per player" value={form.maxPerPlayer} onChange={(v) => setForm({ ...form, maxPerPlayer: v.replace(/[^0-9]/g, "") })} placeholder="Unlimited" /></div>
+            </div>
+            <p className="text-[11px] mb-3 -mt-1" style={{ ...body, color: T.ashFaint }}>
+              Each purchase is one use, even with several tickets in it. "Per player" counts purchases by the same Atlas account. A refunded ticket gives its use back.
+            </p>
+
+            {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
+            <div className="flex gap-2">
+              <button onClick={() => { setForm(null); setError(""); }} className="px-4 text-[14px] font-semibold" style={{ ...body, minHeight: 48, borderRadius: 12, border: `1px solid ${T.line}`, color: T.ash }}>Cancel</button>
+              <button onClick={save} disabled={busy} className="flex-1 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 48, borderRadius: 12, background: T.accent, color: T.onAccent, opacity: busy ? 0.5 : 1 }}>
+                {busy ? "Saving…" : form.editing ? "Save changes" : "Create code"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button onClick={startNew} className="w-full mb-4 p-4 flex items-center justify-center gap-2 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: T.rCard }}>
+            <Plus size={16} /> New code
+          </button>
+        )}
+
+        {codes === null ? (
+          <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>Loading…</p>
+        ) : codes.length === 0 ? (
+          !form && <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>No codes yet.</p>
+        ) : codes.map((d) => {
+          const [label, color] = status(d);
+          return (
+            <div key={d.key} className="p-4 mb-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd, opacity: d.paused ? 0.7 : 1 }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[16px] font-semibold truncate" style={{ ...mono, color: T.ash }}>{d.code}</span>
+                <span className="text-[10px] font-semibold uppercase flex-shrink-0" style={{ ...mono, color, letterSpacing: "0.06em" }}>{label}</span>
+              </div>
+              <div className="text-[13px] mt-1" style={{ ...body, color: T.ashDim }}>{discountLabel(d)}</div>
+              <div className="text-[12px] mt-1" style={{ ...body, color: T.ashFaint }}>
+                {(d.eventIds || []).length ? d.eventIds.map(eventName).join(", ") : "All your events"}
+                {(d.startsOn || d.endsOn) ? ` · ${d.startsOn ? `from ${d.startsOn}` : ""}${d.startsOn && d.endsOn ? " " : ""}${d.endsOn ? `until ${d.endsOn}` : ""}` : ""}
+              </div>
+              <div className="text-[12px] mt-1" style={{ ...body, color: T.ashFaint }}>
+                Used {d.uses || 0}{d.maxUses != null ? ` of ${d.maxUses}` : ""} time{(d.uses || 0) === 1 && d.maxUses == null ? "" : "s"}{d.maxPerPlayer != null ? ` · ${d.maxPerPlayer} per player` : ""}
+              </div>
+              {confirmDelete === d.key ? (
+                <div className="flex items-center gap-2 mt-3">
+                  <span className="flex-1 text-[12px]" style={{ ...body, color: T.alert }}>Delete {d.code}?</span>
+                  <button onClick={() => setConfirmDelete(null)} className="px-3 text-[13px] font-semibold" style={{ ...body, minHeight: 40, color: T.ashDim }}>Keep</button>
+                  <button onClick={() => remove(d)} className="px-3 text-[13px] font-semibold" style={{ ...body, minHeight: 40, color: T.alert }}>Delete</button>
+                </div>
+              ) : (
+                <div className="flex gap-2 mt-3">
+                  <button onClick={() => startEdit(d)} className="flex-1 text-[13px] font-semibold" style={{ ...body, minHeight: 40, borderRadius: 10, border: `1px solid ${T.line}`, color: T.ash }}>Edit</button>
+                  <button onClick={() => togglePause(d)} className="flex-1 text-[13px] font-semibold" style={{ ...body, minHeight: 40, borderRadius: 10, border: `1px solid ${T.line}`, color: T.ash }}>{d.paused ? "Turn on" : "Pause"}</button>
+                  <button onClick={() => setConfirmDelete(d.key)} aria-label={`Delete ${d.code}`} className="w-10 flex items-center justify-center" style={{ minHeight: 40, borderRadius: 10, border: `1px solid ${T.line}` }}>
+                    <Trash2 size={14} color={T.alert} />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -10115,6 +10381,8 @@ export default function App() {
         onClaimed={(fieldId) => { setActiveFieldId(fieldId); setOverlay("claimWelcome"); }}
       />
     );
+  } else if (overlay === "discounts" && isOrganizer && user?.uid) {
+    content = <DiscountCodesScreen uid={user.uid} events={allMyEvents} onBack={closeOverlay} />;
   } else if (overlay === "staffManage" && organizerScope && isOrganizer) {
     content = <CrewScreen scopes={[organizerScope]} events={allMyEvents} onBack={closeOverlay} onOpenEventStaff={openEventStaff} />;
   } else if (overlay === "eventStaff" && staffEvent && organizerScope && staffEvent.hostOwnerId === user?.uid) {
@@ -10301,6 +10569,7 @@ export default function App() {
           onOpenPayouts={() => setOverlay("payouts")}
           onOpenYearInReview={() => setOverlay("yearInReview")}
           onOpenStaff={() => setOverlay("staffManage")}
+          onOpenDiscounts={() => setOverlay("discounts")}
           onLogout={handleLogout}
           daylight={daylight}
           onToggleDaylight={toggleDaylight}
