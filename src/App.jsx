@@ -6206,6 +6206,102 @@ function TeamTicketSummary({ event }) {
   );
 }
 
+// Organizer ticket moves (2026-12-08): verified organizers move a ticket on
+// their own event to another email. Same server path as the admin portal
+// (adminMoveBooking): preview first, then confirm. The server re-checks
+// everything (verified, own event, no children, not checked in, daily limit).
+function MoveTicketModal({ event, booking, name, onClose }) {
+  const [toEmail, setToEmail] = useState("");
+  const [newName, setNewName] = useState("");
+  const [reason, setReason] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(null);
+  const call = (confirm) => httpsCallable(functions, "adminMoveBooking")({
+    eventId: event.id, fromUid: booking.uid, toEmail: toEmail.trim(), name: newName.trim(), reason: reason.trim(), confirm,
+  }).then((r) => r.data);
+  const runPreview = async () => {
+    setError(""); setPreview(null);
+    if (!toEmail.trim()) { setError("Enter the email to move the ticket to."); return; }
+    if (!reason.trim()) { setError("Add a reason, like \"Sold to a friend\"."); return; }
+    setBusy(true);
+    try { setPreview((await call(false)).preview); }
+    catch (err) { console.error("move preview failed:", err); setError(err?.message || "Couldn't check that email."); }
+    finally { setBusy(false); }
+  };
+  const runMove = async () => {
+    setBusy(true); setError("");
+    try { setDone(await call(true)); }
+    catch (err) { console.error("move failed:", err); setError(err?.message || "The move didn't go through. Nothing was changed."); }
+    finally { setBusy(false); }
+  };
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 10, color: T.ash };
+  const blockers = preview?.blockers || [];
+  return (
+    <div className="fixed inset-0 flex items-end sm:items-center justify-center" style={{ background: "rgba(0,0,0,0.5)", zIndex: 2000 }} onClick={() => !busy && onClose(!!done)}>
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-h-[90vh] overflow-y-auto p-5" style={{ background: T.panel, borderTopLeftRadius: 16, borderTopRightRadius: 16, maxWidth: 480 }}>
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-[17px] font-semibold" style={{ ...display, color: T.ash }}>Move {name}'s ticket</div>
+          <button onClick={() => onClose(!!done)} disabled={busy} aria-label="Close" className="w-10 h-10 flex items-center justify-center"><X size={18} color={T.ashDim} /></button>
+        </div>
+        <p className="text-[12px] mb-4" style={{ ...body, color: T.ashFaint }}>{event.title}. The team, role and add-ons stay the same. The old check-in code stops working.</p>
+
+        {done ? (
+          <div>
+            <p className="text-[14px] mb-2" style={{ ...body, color: T.good }}>
+              Moved to {toEmail.trim()}.{done.createdAccount ? " A new Atlas account was made for them." : ""}
+            </p>
+            <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>
+              {done.emails?.to === "sent" ? "They've been emailed their ticket" : "Their email didn't send, so let them know"}
+              {done.createdAccount ? (done.passwordLinkSent ? " with a link to set their password." : ".") : "."}
+              {done.emails?.from === "sent" ? ` ${name} was told the ticket moved.` : ""}
+            </p>
+            <button onClick={() => onClose(true)} className="w-full py-3 text-[14px] font-semibold" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: T.rPill }}>Done</button>
+          </div>
+        ) : (
+          <>
+            <label className="block mb-3">
+              <span className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Move to email</span>
+              <input value={toEmail} onChange={(e) => { setToEmail(e.target.value); setPreview(null); }} type="email" inputMode="email" autoCapitalize="none" placeholder="new.player@example.com" className="w-full px-3 py-2.5 text-[14px] outline-none" style={inputStyle} />
+            </label>
+            {preview && !preview.to?.exists && (
+              <label className="block mb-3">
+                <span className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Their name (for the new account)</span>
+                <input value={newName} onChange={(e) => setNewName(e.target.value.slice(0, 60))} placeholder="First and last name" className="w-full px-3 py-2.5 text-[14px] outline-none" style={inputStyle} />
+              </label>
+            )}
+            <label className="block mb-3">
+              <span className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Reason</span>
+              <input value={reason} onChange={(e) => setReason(e.target.value.slice(0, 300))} placeholder="e.g. Sold to a friend, wrong email" className="w-full px-3 py-2.5 text-[14px] outline-none" style={inputStyle} />
+            </label>
+
+            {preview && (
+              <div className="p-3 mb-3 text-[13px]" style={{ ...body, background: T.panelAlt, borderRadius: 12, color: T.ash }}>
+                <div><b>From:</b> {preview.from?.callsign || name}{preview.from?.email ? ` (${preview.from.email})` : ""}</div>
+                <div><b>To:</b> {preview.to?.email}{preview.to?.exists ? (preview.to.callsign ? ` · ${preview.to.callsign}` : " · has an Atlas account") : " · new Atlas account"}</div>
+                {preview.booking?.teamRole && <div><b>Ticket:</b> {preview.booking.teamRole}</div>}
+                {!preview.to?.exists && <p className="mt-2 text-[12px]" style={{ color: T.ashDim }}>Atlas will create an account for this email and send them a link to set a password.</p>}
+                {(preview.warnings || []).map((w) => <p key={w} className="mt-2 text-[12px]" style={{ color: T.ashDim }}>{w}</p>)}
+                {blockers.map((b) => <p key={b} className="mt-2 text-[12px] font-semibold" style={{ color: T.alert }}>{b}</p>)}
+              </div>
+            )}
+            {error && <p className="text-[12px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+            <div className="flex gap-2">
+              <button onClick={() => onClose(false)} disabled={busy} className="px-4 py-3 text-[14px] font-medium" style={{ ...body, border: `1px solid ${T.line}`, color: T.ashDim, borderRadius: T.rPill }}>Cancel</button>
+              {!preview ? (
+                <button onClick={runPreview} disabled={busy} className="flex-1 py-3 text-[14px] font-semibold" style={{ ...body, background: T.ash, color: T.onAsh, borderRadius: T.rPill, opacity: busy ? 0.6 : 1 }}>{busy ? "Checking…" : "Preview"}</button>
+              ) : (
+                <button onClick={runMove} disabled={busy || blockers.length > 0} className="flex-1 py-3 text-[14px] font-semibold" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: T.rPill, opacity: busy || blockers.length ? 0.5 : 1 }}>{busy ? "Moving…" : "Move ticket"}</button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, banPlayer, unbanPlayer, profile, staffMode = false }) {
   const { signatures: allSignatures, signaturesLoading } = useEventWaivers(event.id, event.hostOwnerId, event.fieldId);
   // The event's own waiver docs drive the list below; a Major's venue
@@ -6248,6 +6344,9 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
   const callsignFor = (uid) => bookings.find((b) => b.uid === uid)?.callsign || publicCallsigns[uid] || "";
   const bannedUids = new Set(banned.map((b) => b.uid));
   const [showManualCheckIn, setShowManualCheckIn] = useState(false);
+  // Move ticket (2026-12-08): verified organizers, their own events, not crew.
+  const canMoveTickets = !staffMode && !!event.hostOwnerId && event.hostOwnerId === viewerUid && profile?.organizerVerified === true;
+  const [moveTarget, setMoveTarget] = useState(null); // { booking, name }
   // Check in straight from a roster row (name fallback; recorded as "name").
   const [rowBusyUid, setRowBusyUid] = useState(null);
   const [rowFeedback, setRowFeedback] = useState(null); // { uid, ok, neutral, message }
@@ -6461,6 +6560,15 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
               style={{ ...body, border: `1px solid ${T.accent}`, color: T.accent, borderRadius: T.rPill }}
             >
               <Ticket size={12} /> Give Voucher
+            </button>
+          )}
+          {canMoveTickets && matchingBooking && !checkedIn && (
+            <button
+              onClick={() => setMoveTarget({ booking: matchingBooking, name })}
+              className="px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 transition-transform duration-100 active:scale-95"
+              style={{ ...body, border: `1px solid ${T.line}`, color: T.ashDim, borderRadius: T.rPill }}
+            >
+              <ArrowRight size={12} /> Move ticket
             </button>
           )}
           {/* Bans are per field — organizer events have no field to ban from. */}
@@ -6723,6 +6831,10 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
           signatures={allSignatures}
           onClose={() => setShowManualCheckIn(false)}
         />
+      )}
+
+      {moveTarget && (
+        <MoveTicketModal event={event} booking={moveTarget.booking} name={moveTarget.name} onClose={() => setMoveTarget(null)} />
       )}
 
       {confirmGrant && (
