@@ -3721,6 +3721,26 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
 // typed in (or copied from an Atlas field) and lives on the event itself.
 // The mode is fixed for an event's life — isMajor/fieldId/hostOwnerId are
 // immutable in the Firestore rules.
+// Chrono limits list helpers (Major events, 2026-12-13). Reads the current
+// list shape and the old fixed { aeg, sniper, dmr } shape a field may still
+// carry, and drops rows with nothing typed in them.
+function toChronoRows(ch) {
+  if (Array.isArray(ch)) return ch.map((item) => ({ label: item?.label || "", value: item?.value || "" }));
+  if (ch && typeof ch === "object") {
+    return [["AEG", ch.aeg], ["Sniper", ch.sniper], ["DMR", ch.dmr]]
+      .filter(([, v]) => v)
+      .map(([label, value]) => ({ label, value }));
+  }
+  return [];
+}
+function cleanChronoRows(rows) {
+  const clean = (rows || [])
+    .map((ch) => ({ label: (ch.label || "").trim().slice(0, 40), value: (ch.value || "").trim().slice(0, 80) }))
+    .filter((ch) => ch.value)
+    .slice(0, 20);
+  return clean.length > 0 ? clean : null;
+}
+
 function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", hostLinks = null, payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished, organizerVerified = false, organizerLogoUrl = null }) {
   // Guest checkout (Phase C): sell from the organizer's own website.
   // Verified organizers only; the server checks too.
@@ -3849,6 +3869,13 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [description, setDescription] = useState(existing?.description || "");
   // Event rules + event-only links (Majors, 2026-12-07).
   const [rulesText, setRulesText] = useState((existing?.rules || []).join("\n"));
+  // Chrono limits for this Major (2026-12-13): same { label, value } list a
+  // field keeps on its own profile, set per event because a Major has no home
+  // field. Players see this list in place of the venue field's limits.
+  const [chronoLimits, setChronoLimits] = useState(toChronoRows(existing?.chrono));
+  const addChronoLimit = () => setChronoLimits([...chronoLimits, { label: "", value: "" }]);
+  const updateChronoLimit = (i, key, value) => setChronoLimits(chronoLimits.map((ch, idx) => (idx === i ? { ...ch, [key]: value } : ch)));
+  const removeChronoLimit = (i) => setChronoLimits(chronoLimits.filter((_, idx) => idx !== i));
   const [eventLinks, setEventLinks] = useState(() => linksToForm(existing?.links));
   // Registration questions (Form step). See RegistrationEditor.
   const [regForm, setRegForm] = useState(() => registrationToForm(existing?.registration));
@@ -3985,6 +4012,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       JSON.stringify(groups) !== JSON.stringify(toGroupRows(initialTr.questions)) ||
       JSON.stringify(teamsRoles) !== JSON.stringify(initialTr) ||
       rulesText !== (existing?.rules || []).join("\n") ||
+      JSON.stringify(chronoLimits) !== JSON.stringify(toChronoRows(existing?.chrono)) ||
       JSON.stringify(eventLinks) !== JSON.stringify(linksToForm(existing?.links)) ||
       JSON.stringify(registrationNormalized) !== JSON.stringify(normalizeRegistration(registrationToForm(existing?.registration), regCtx))
     )) ||
@@ -4128,6 +4156,8 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       // links. hostLinks = the organizer's links from Settings, copied here
       // because players can't read owners docs.
       rules: rulesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 60),
+      // null = none set, so the player app falls back to the venue field's.
+      chrono: cleanChronoRows(chronoLimits),
       links: linksFromForm(eventLinks).links || null,
       registration: registrationNormalized,
       guestCheckout: organizerVerified && guestCheckoutOn,
@@ -4998,6 +5028,36 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           Shown on the event page. If the venue is a claimed Atlas field, players also see the field&rsquo;s own rules, with a note that your event rules take priority where they differ.
         </p>
         <TextField value={rulesText} onChange={setRulesText} rows={6} placeholder="Eye protection on at all times outside the safe zone…" />
+
+        <div className="mb-2 flex items-center justify-between">
+          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Chrono Limits</label>
+          <button onClick={addChronoLimit} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Item</button>
+        </div>
+        <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>
+          Shown on the event page. If you leave this empty and the venue is a claimed Atlas field, players see that field&rsquo;s chrono limits instead.
+        </p>
+        <div className="mb-3">
+          {chronoLimits.map((ch, i) => (
+            <div key={i} className="flex gap-2 mb-2">
+              <input value={ch.label} onChange={(e) => updateChronoLimit(i, "label", e.target.value)} placeholder="e.g. AEG, Sniper, Pistol"
+                className="w-28 flex-shrink-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              <input value={ch.value} onChange={(e) => updateChronoLimit(i, "value", e.target.value)} placeholder="e.g. 400 FPS max (0.20g)"
+                className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              <button onClick={() => removeChronoLimit(i)} aria-label="Remove chrono limit" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                <Trash2 size={14} color={T.alert} />
+              </button>
+            </div>
+          ))}
+          {chronoLimits.length === 0 && (
+            venueField?.ownerId && toChronoRows(venueField.chrono).length > 0 ? (
+              <button onClick={() => setChronoLimits(toChronoRows(venueField.chrono))} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>
+                Copy {venueField.name || "the venue field"}&rsquo;s chrono limits
+              </button>
+            ) : (
+              <p className="text-[11px]" style={{ ...body, color: T.ashFaint }}>No chrono limits added yet.</p>
+            )
+          )}
+        </div>
 
         <Eyebrow>Event Links</Eyebrow>
         <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
