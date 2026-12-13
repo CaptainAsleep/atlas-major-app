@@ -20,6 +20,8 @@ import { FIELD_RULE_TYPES, MAX_ACTIVE_FIELD_PATCHES, describeRules, loadFieldChe
 import { httpsCallable } from "firebase/functions";
 import AnalyticsSuite from "./AnalyticsSuite";
 import { MAJOR_APP } from "./appMode";
+import { GUEST_BUTTON_STYLES, GUEST_BUTTON_DEFAULT_TEXT, GUEST_BUTTON_MAX, guestPageUrl, guestButtonHtml, cleanButtonText } from "./lib/guestButton";
+import { SELF_KEY, bookingTicketKeys, ticketPick, ticketSelections, ticketAddons, ticketCtx, missingForTicket, allQuestions, answerText, emergencyText, shownQuestions, requiredQuestionIds, EMERGENCY_KEY, PAIRUP_KEY } from "./lib/rosterAnswers";
 import { normalizePackingList, parsePackingText, packingCounts, packingSignature, newPackingId, PACKING_LIMITS, hasPackingList, packingProgress, packingAttendeeKeys } from "./lib/packingList";
 import { collection, deleteDoc, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
@@ -3332,6 +3334,56 @@ function SelectionTally({ event, bookings }) {
   );
 }
 
+// Guest checkout (Phase C): the button for the organizer's own website.
+// Copy the snippet or link, show a QR for flyers, resend the email.
+function TicketButtonCard({ ev }) {
+  const url = guestPageUrl(ev.id);
+  const html = guestButtonHtml({ eventId: ev.id, style: ev.guestButtonStyle, text: ev.guestButtonText });
+  const [qr, setQr] = useState(null);
+  const [copied, setCopied] = useState("");
+  const [sending, setSending] = useState(false);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    QRCode.toDataURL(url, { width: 240, margin: 2, color: { dark: "#111315", light: "#FFFFFF" } }).then(setQr).catch(() => {});
+  }, [url]);
+  const copy = async (text, what) => {
+    try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(""), 2000); } catch { setNote("Couldn't copy. Select and copy it by hand."); }
+  };
+  const resend = async () => {
+    setSending(true); setNote("");
+    try {
+      await httpsCallable(functions, "resendGuestButtonEmail")({ eventId: ev.id });
+      setNote("Sent. Check your inbox.");
+    } catch (err) {
+      setNote(err?.message || "Couldn't send. Try again.");
+    } finally { setSending(false); }
+  };
+  return (
+    <div className="mt-2 p-3" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[13px] font-semibold" style={{ ...body, color: T.ash }}>Ticket button for your website</span>
+        {ev.draft && <span className="text-[11px]" style={{ ...body, color: T.ashDim }}>Works once published</span>}
+      </div>
+      <div className="p-4 mb-2" style={{ background: "#FFFFFF", borderRadius: 8, border: `1px solid ${T.line}` }} dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="flex flex-wrap gap-2 mb-2">
+        <button onClick={() => copy(html, "snippet")} className="px-3 py-2 text-[12px] font-semibold" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: 999 }}>{copied === "snippet" ? "Copied" : "Copy button code"}</button>
+        <button onClick={() => copy(url, "link")} className="px-3 py-2 text-[12px] font-semibold" style={{ ...body, border: `1px solid ${T.line}`, color: T.ash, borderRadius: 999 }}>{copied === "link" ? "Copied" : "Copy link"}</button>
+        <button onClick={resend} disabled={sending || ev.draft} className="px-3 py-2 text-[12px] font-semibold" style={{ ...body, border: `1px solid ${T.line}`, color: T.ash, borderRadius: 999, opacity: sending || ev.draft ? 0.5 : 1 }}>{sending ? "Sending…" : "Email it to me"}</button>
+      </div>
+      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashDim }}>
+        Paste the button code into your site (Squarespace: add a Code block). Changed the style or text in the editor? Paste it again.
+      </p>
+      {qr && (
+        <div className="flex items-center gap-3">
+          <img src={qr} alt="QR code for the ticket page" style={{ width: 96, height: 96, borderRadius: 6 }} />
+          <a href={qr} download={`${(ev.title || "tickets").replace(/[^A-Za-z0-9 _-]/g, "")} tickets QR.png`} className="text-[12px] font-semibold" style={{ ...body, color: T.accent }}>Download QR for flyers</a>
+        </div>
+      )}
+      {note && <p className="text-[12px] mt-2" style={{ ...body, color: T.ashDim }}>{note}</p>}
+    </div>
+  );
+}
+
 function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics }) {
   // Local date, not UTC: in Michigan the UTC date rolls over at 7-8 PM, which
   // used to flip an event to "past" on the evening of its own day.
@@ -3458,6 +3510,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
             </span>
           </button>
         )}
+        {ev.isMajor && ev.guestCheckout && !ev.deleted && !ev.canceled && <TicketButtonCard ev={ev} />}
         <p className="text-[11px] mt-2 px-1" style={{ ...body, color: T.ashFaint }}>
           Collected is your share of payments Stripe has confirmed. Unpaid holds aren't counted.
         </p>
@@ -3668,7 +3721,12 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
 // typed in (or copied from an Atlas field) and lives on the event itself.
 // The mode is fixed for an event's life — isMajor/fieldId/hostOwnerId are
 // immutable in the Firestore rules.
-function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", hostLinks = null, payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished }) {
+function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", hostLinks = null, payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished, organizerVerified = false, organizerLogoUrl = null }) {
+  // Guest checkout (Phase C): sell from the organizer's own website.
+  // Verified organizers only; the server checks too.
+  const [guestCheckoutOn, setGuestCheckoutOn] = useState(existing?.guestCheckout === true);
+  const [guestButtonStyle, setGuestButtonStyle] = useState(existing?.guestButtonStyle && GUEST_BUTTON_STYLES[existing.guestButtonStyle] ? existing.guestButtonStyle : "navy");
+  const [guestButtonText, setGuestButtonText] = useState(existing?.guestButtonText || GUEST_BUTTON_DEFAULT_TEXT);
   // Step-by-step layout (2026-11 redesign). Every field still lives in this
   // one component's state, so moving between steps never loses anything.
   // Majors get a Packing List step (2026-11-28) before Review.
@@ -4072,6 +4130,12 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       rules: rulesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 60),
       links: linksFromForm(eventLinks).links || null,
       registration: registrationNormalized,
+      guestCheckout: organizerVerified && guestCheckoutOn,
+      guestButtonStyle,
+      guestButtonText: cleanButtonText(guestButtonText),
+      // The organizer's logo (Settings), copied like hostName/hostLinks
+      // because players can't read owners docs.
+      hostLogoUrl: organizerLogoUrl || existing?.hostLogoUrl || null,
       hostLinks: hostLinks && Object.keys(hostLinks).length ? hostLinks : null,
       // Once booked, the fee model is locked (firestore.rules rejects any
       // change). Events made before per-event fees (2026-11-23) have no
@@ -4264,6 +4328,19 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       const data = buildData(publishing ? true : draft);
       if (existing) {
         await updateEvent(eventId, data);
+        // Phase B3: new required questions on an event people have already
+        // booked. Ask before emailing anyone (Michael, 2026-12-08). Players
+        // also get an in-app pop-up either way.
+        const addedRequired = venueMode && !data.draft && !existing.draft && (existing.bookedCount || 0) > 0
+          && requiredQuestionIds(registrationNormalized).some((id) => !requiredQuestionIds(existing.registration).includes(id));
+        if (addedRequired) {
+          try {
+            const res = await httpsCallable(functions, "emailMissingAnswers")({ eventId, send: false });
+            if (res.data?.accounts > 0) { setAnswersEmail({ count: res.data.accounts, busy: false, done: "" }); return; }
+          } catch (err) {
+            console.error("emailMissingAnswers preview failed:", err);
+          }
+        }
       } else if (venueMode) {
         await createMajorEvent(ownerUid, data, eventId);
       } else {
@@ -4286,6 +4363,18 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     }
   };
   const [publishNotice, setPublishNotice] = useState("");
+  // "Email the N ticket holders?" after adding required questions (B3).
+  const [answersEmail, setAnswersEmail] = useState(null); // { count, busy, done, error }
+  const sendAnswersEmail = async () => {
+    setAnswersEmail((s) => ({ ...s, busy: true, error: "" }));
+    try {
+      const res = await httpsCallable(functions, "emailMissingAnswers")({ eventId, send: true });
+      const { sent = 0, failed = 0 } = res.data || {};
+      setAnswersEmail((s) => ({ ...s, busy: false, done: `Emailed ${sent} ${sent === 1 ? "ticket holder" : "ticket holders"}${failed ? ` (${failed} couldn't be sent)` : ""}.` }));
+    } catch (err) {
+      setAnswersEmail((s) => ({ ...s, busy: false, error: err?.message || "Couldn't send — try again." }));
+    }
+  };
 
   const stepTitles = venueMode
     ? ["The basics", "Tickets & capacity", "Teams, roles & add-ons", "Registration questions", "Details & waiver", "Packing list", "Review & publish"]
@@ -4726,6 +4815,43 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         </>
         )}
 
+        {venueMode && (
+          <>
+            <Eyebrow>Sell on your own website</Eyebrow>
+            <div className="mb-4 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd, opacity: organizerVerified ? 1 : 0.7 }}>
+              <label className="flex items-start gap-2 text-[13px]" style={{ ...body, color: T.ash }}>
+                <input type="checkbox" className="mt-0.5" checked={organizerVerified && guestCheckoutOn} disabled={!organizerVerified} onChange={(e) => setGuestCheckoutOn(e.target.checked)} />
+                <span>
+                  <span className="font-semibold">Allow guest checkout</span>
+                  <span className="block text-[12px] mt-0.5" style={{ color: T.ashDim }}>
+                    {organizerVerified
+                      ? "Players can buy from a button on your website, without the app. Atlas builds the page from this event and emails you the button once the event is live."
+                      : "Available to verified organizers."}
+                  </span>
+                </span>
+              </label>
+              {organizerVerified && guestCheckoutOn && (
+                <div className="mt-3">
+                  <div className="text-[10px] font-semibold uppercase mb-2" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Button style</div>
+                  <div className="flex flex-wrap gap-2 mb-3">
+                    {Object.entries(GUEST_BUTTON_STYLES).map(([k, s]) => (
+                      <button key={k} onClick={() => setGuestButtonStyle(k)} className="px-3 py-2 text-[12px] font-semibold"
+                        style={{ ...body, background: s.background, color: s.color, border: s.border, borderRadius: 8, outline: guestButtonStyle === k ? `2px solid ${T.accent}` : "none", outlineOffset: 2 }}>
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                  <TextField label={`Button text (up to ${GUEST_BUTTON_MAX})`} value={guestButtonText} onChange={(v) => setGuestButtonText(v.slice(0, GUEST_BUTTON_MAX))} placeholder={GUEST_BUTTON_DEFAULT_TEXT} />
+                  <div className="text-[10px] font-semibold uppercase mb-2" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Preview</div>
+                  <div className="p-4 mb-1" style={{ background: "#FFFFFF", borderRadius: 8, border: `1px solid ${T.line}` }}
+                    dangerouslySetInnerHTML={{ __html: guestButtonHtml({ eventId: existing?.id || newEventId || "preview", style: guestButtonStyle, text: guestButtonText }) }} />
+                  <p className="text-[11px] mt-1" style={{ ...body, color: T.ashDim }}>Copy the button from the event page after saving. Changing the style or text later means pasting it again.</p>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
         </>)}
 
         {EDIT_STEPS[step] === "Teams" && (<>
@@ -4995,6 +5121,34 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
       </div>
     </div>
+    {answersEmail && (
+      <div className="fixed inset-0 flex items-center justify-center px-6" style={{ background: "rgba(0,0,0,0.5)", zIndex: 2000 }}>
+        <div className="w-full p-5" style={{ background: T.panel, borderRadius: 14, maxWidth: 380 }}>
+          <div className="text-[16px] font-bold mb-2" style={{ ...body, color: T.ash }}>
+            {answersEmail.done ? "Email sent" : `Email the ${answersEmail.count} ${answersEmail.count === 1 ? "ticket holder" : "ticket holders"}?`}
+          </div>
+          {answersEmail.done ? (
+            <p className="text-[13px] mb-4" style={{ ...body, color: T.ashDim }}>{answersEmail.done}</p>
+          ) : (
+            <p className="text-[13px] mb-4" style={{ ...body, color: T.ashDim }}>
+              You added required questions. {answersEmail.count} {answersEmail.count === 1 ? "account has" : "accounts have"} tickets missing an answer.
+              Atlas can email them to open the app and answer (a parent answers for their child). They'll also see a pop-up next time they open Atlas, whether or not you email.
+            </p>
+          )}
+          {answersEmail.error && <p className="text-[12px] mb-3" style={{ ...body, color: T.alert }}>{answersEmail.error}</p>}
+          <div className="flex gap-2">
+            {answersEmail.done ? (
+              <button onClick={() => { setAnswersEmail(null); onBack(); }} className="flex-1 text-[14px] font-semibold" style={{ ...body, minHeight: 48, borderRadius: 12, background: T.accent, color: T.onAccent }}>Done</button>
+            ) : (
+              <>
+                <button onClick={() => { setAnswersEmail(null); onBack(); }} disabled={answersEmail.busy} className="flex-1 text-[14px] font-semibold" style={{ ...body, minHeight: 48, borderRadius: 12, border: `1px solid ${T.line}`, color: T.ash }}>Not now</button>
+                <button onClick={sendAnswersEmail} disabled={answersEmail.busy} className="flex-1 text-[14px] font-semibold" style={{ ...body, minHeight: 48, borderRadius: 12, background: T.accent, color: T.onAccent, opacity: answersEmail.busy ? 0.6 : 1 }}>{answersEmail.busy ? "Sending…" : "Send email"}</button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    )}
     <div className="absolute left-3 right-3 flex gap-2" style={{ bottom: "calc(12px + env(safe-area-inset-bottom, 0px))", padding: 8, borderRadius: T.rFloat, background: T.glassFill, backdropFilter: T.glassBlur, WebkitBackdropFilter: T.glassBlur, border: T.glassBorder, boxShadow: T.shadowFloat, zIndex: 50 }}>
       {step > 0 && (
         <button onClick={() => setStep(step - 1)} className="px-5 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 52, borderRadius: 14, border: `1px solid ${T.line}`, color: T.ash }}>
@@ -5069,6 +5223,8 @@ function registrationToForm(reg) {
         options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ id: o.id || newRegId(), label: o.label || "" })),
         tickLabel: q.tickLabel || "",
         guestOnly: !!q.guestOnly,
+        linkLabel: q.link?.label || "",
+        linkUrl: q.link?.url || "",
         showIf: q.showIf || null,
       })),
     })),
@@ -5098,6 +5254,9 @@ function normalizeRegistration(form, ctx) {
       if (isChoice) out.options = options;
       if (q.type === "agree") out.tickLabel = (q.tickLabel || "").trim().slice(0, 120) || "I agree";
       if (q.guestOnly) out.guestOnly = true;
+      // Optional link next to the question (e.g. "Read the ConOp").
+      const linkUrl = (q.linkUrl || "").trim();
+      if (/^https?:\/\/\S+$/i.test(linkUrl)) out.link = { label: (q.linkLabel || "").trim().slice(0, 40) || "Open link", url: linkUrl.slice(0, 500) };
       out.showIf = q.showIf || null;
       questions.push(out);
       count += 1;
@@ -5284,6 +5443,12 @@ function RegistrationEditor({ form, onChange, roles, addons }) {
                   <input value={q.tickLabel} onChange={(e) => setQ(si, qi, { tickLabel: e.target.value.slice(0, 120) })} placeholder="Checkbox text, e.g. I Understand (default: I agree)"
                     className="w-full mt-2 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
                 )}
+                <div className="flex gap-2 mt-2">
+                  <input value={q.linkLabel || ""} onChange={(e) => setQ(si, qi, { linkLabel: e.target.value.slice(0, 40) })} placeholder="Link text, e.g. Read the ConOp"
+                    className="w-2/5 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={inputStyle} />
+                  <input value={q.linkUrl || ""} onChange={(e) => setQ(si, qi, { linkUrl: e.target.value })} placeholder="Link (optional), https://…"
+                    className="flex-1 min-w-0 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...inputStyle, borderColor: q.linkUrl && !/^https?:\/\/\S+$/i.test(q.linkUrl.trim()) ? T.alert : T.line }} />
+                </div>
                 <label className="flex items-center gap-1.5 mt-2 text-[12px]" style={{ ...body, color: T.ashDim, minHeight: 32 }}>
                   <input type="checkbox" checked={q.guestOnly} onChange={(e) => setQ(si, qi, { guestOnly: e.target.checked })} />
                   Guest checkout only <span style={{ color: T.ashFaint }}>(the app already knows it, like name or email)</span>
@@ -6336,6 +6501,90 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
   };
   const { bookings, bookingsLoading } = useEventBookings(event.id);
   const attendeeDetails = useAttendeeDetails(event.id, bookings);
+  // Registration answers (Phase B3, 2026-12-09): one doc per ticket. The
+  // organizer can always read them; crew only on the event day
+  // (firestore.rules). When they can't be read, no flags are shown.
+  const regOn = !!event.isMajor && !!event.registration;
+  const [regsById, setRegsById] = useState({});
+  const [regsReadable, setRegsReadable] = useState(false);
+  useEffect(() => {
+    if (!regOn) { setRegsById({}); setRegsReadable(false); return undefined; }
+    return onSnapshot(
+      collection(db, "events", event.id, "registrations"),
+      (snap) => { setRegsById(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))); setRegsReadable(true); },
+      (err) => { console.warn("registrations read:", err.code || err.message); setRegsById({}); setRegsReadable(false); }
+    );
+  }, [event.id, regOn]);
+  const rosterGroups = (Array.isArray(event.selectionGroups) ? event.selectionGroups : []).filter((g) => g && g.id && Array.isArray(g.choices));
+  // Each ticket on a booking: who, their picks and add-ons, saved answers, what's missing.
+  const ticketsFor = (b) => {
+    const kids = attendeeDetails[b.uid] || [];
+    return bookingTicketKeys(b, kids.map((a) => a.dependentId || a.id)).map((key) => {
+      const pick = ticketPick(b, key);
+      const det = kids.find((a) => (a.dependentId || a.id) === key);
+      const ctx = ticketCtx(b, key, rosterGroups);
+      const r = regsById[`${b.uid}_${key}`] || null;
+      const answers = r?.answers || {};
+      return {
+        key,
+        name: key === SELF_KEY ? (signatures.find((s) => s.uid === b.uid)?.signedName || b.callsign) : (det?.fullName || pick?.callsign || det?.callsign || "Child"),
+        callsign: key === SELF_KEY ? b.callsign : (pick?.callsign || det?.callsign || ""),
+        kind: key === SELF_KEY ? "Adult" : "Child",
+        ctx, answers, reg: r,
+        picksLabel: ticketSelections(b, key).map((s) => s.choiceLabel).filter(Boolean).join(" · "),
+        addons: ticketAddons(b, key),
+        missing: regOn && regsReadable ? missingForTicket(event.registration, ctx, answers) : [],
+      };
+    });
+  };
+  const missingCountFor = (b) => (regOn && regsReadable ? ticketsFor(b).reduce((s, t) => s + t.missing.length, 0) : 0);
+  // Setup left (Phase C4, 2026-12-10): never signed in, waiver unsigned,
+  // answers missing. "Never signed in" is only known on the server
+  // (rosterSetupStatus); organizer only, not crew.
+  const [setupRows, setSetupRows] = useState(null); // { [uid]: row } | null
+  const [setupCopied, setSetupCopied] = useState(false);
+  useEffect(() => {
+    if (!event.isMajor || staffMode || bookingsLoading) return undefined;
+    let live = true;
+    httpsCallable(functions, "rosterSetupStatus")({ eventId: event.id })
+      .then((res) => { if (live) setSetupRows(Object.fromEntries((res.data?.rows || []).map((r) => [r.uid, r]))); })
+      .catch((err) => { console.warn("rosterSetupStatus:", err?.message || err); if (live) setSetupRows(null); });
+    return () => { live = false; };
+  }, [event.id, event.isMajor, staffMode, bookingsLoading, bookings.length]);
+  const setupLeftFor = (b) => {
+    const r = setupRows?.[b.uid];
+    return !!r && (r.notActivated || r.waiverUnsigned || r.answersMissing);
+  };
+  const setupLabel = (b) => {
+    const r = setupRows?.[b.uid];
+    if (!r) return "";
+    return [r.notActivated && "Not activated", r.waiverUnsigned && "Waiver unsigned", r.answersMissing && "Answers missing"].filter(Boolean).join(" · ");
+  };
+  const [answersTarget, setAnswersTarget] = useState(null); // booking
+  // "Show only…": a role, an add-on or an answer (e.g. Leadership = Yes).
+  const [rosterPick, setRosterPick] = useState("");
+  const rosterPickOptions = (() => {
+    const out = [];
+    const roleLabels = [...new Set(rosterGroups.filter((g) => g.kind === "role").flatMap((g) => g.choices.map((ch) => ch.label)).filter(Boolean))];
+    roleLabels.forEach((l) => out.push({ value: `role:${l}`, label: `Role: ${l}`, group: "Roles" }));
+    (event.rentals || []).filter((r) => r?.id && r.name).forEach((r) => out.push({ value: `addon:${r.id}`, label: `Add-on: ${r.name}`, group: "Add-ons" }));
+    if (regOn) {
+      allQuestions(event.registration).filter((q) => ["dropdown", "single", "multi"].includes(q.type)).forEach((q) => {
+        (q.options || []).forEach((o) => out.push({ value: `ans:${q.id}:${o.id}`, label: `${q.label.length > 50 ? `${q.label.slice(0, 50)}…` : q.label} = ${o.label}`, group: "Answers" }));
+      });
+    }
+    return out;
+  })();
+  const matchesRosterPick = (b) => {
+    if (!rosterPick) return true;
+    const [kind, a, bId] = rosterPick.split(":");
+    return ticketsFor(b).some((t) => {
+      if (kind === "role") return ticketSelections(b, t.key).some((s) => s.choiceLabel === rosterPick.slice(5) && rosterGroups.find((g) => g.id === s.groupId)?.kind === "role");
+      if (kind === "addon") return t.addons.some((x) => x?.id === a);
+      if (kind === "ans") { const v = t.answers[a]; return Array.isArray(v) ? v.includes(bId) : v === bId; }
+      return true;
+    });
+  };
   // Callsign fallback for anyone who signed the waiver but has no booking
   // (a booking stores its own callsign; a signature doesn't).
   const publicCallsigns = usePublicCallsigns(
@@ -6467,6 +6716,11 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                 PARTY OF {matchingBooking.attendeeCount}
               </span>
             )}
+            {matchingBooking?.source === "guest" && (
+              <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.accent, border: `1px solid ${T.accent}`, borderRadius: T.rPill }} title="Bought on your website (guest checkout)">
+                {matchingBooking.purchasedBy?.name ? `GUEST · BOUGHT BY ${String(matchingBooking.purchasedBy.name).toUpperCase()}` : "GUEST"}
+              </span>
+            )}
             {matchingBooking?.paperWaiver && (
               <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.good, border: `1px solid ${T.good}`, borderRadius: T.rPill }}>
                 PAPER WAIVER
@@ -6501,6 +6755,22 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                 </span>
               );
             })()}
+            {regOn && regsReadable && matchingBooking && (() => {
+              const n = missingCountFor(matchingBooking);
+              const edited = ticketsFor(matchingBooking).map((t) => t.reg?.editedAt?.toDate?.()).filter(Boolean).sort((x, y) => y - x)[0];
+              return (
+                <>
+                  <button onClick={() => setAnswersTarget(matchingBooking)} className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: n || matchingBooking.answersMissing ? T.alert : T.good, border: `1px solid ${n || matchingBooking.answersMissing ? T.alert : T.good}`, borderRadius: T.rPill }} title="See this booking's answers">
+                    {n ? `ANSWERS MISSING (${n})` : "ANSWERS ✓"}
+                  </button>
+                  {edited && (
+                    <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.ashDim, border: `1px solid ${T.line}`, borderRadius: T.rPill }}>
+                      EDITED {edited.toLocaleDateString("en-US", { month: "short", day: "numeric" }).toUpperCase()}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {matchingBooking?.selectedChoiceLabel && (
               <span className="text-[9px] font-semibold px-1.5 py-0.5" style={{ ...mono, color: T.ashDim, border: `1px solid ${T.line}`, borderRadius: T.rPill }}>
                 {matchingBooking.selectedChoiceLabel}
@@ -6515,6 +6785,13 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
           {secondaryName && (
             <div className="text-[11px]" style={{ ...body, color: T.ashFaint }}>{secondaryName}</div>
           )}
+          {Array.isArray(matchingBooking?.attendeePicks) && matchingBooking.attendeePicks.length > 0 && ticketsFor(matchingBooking).map((t) => (
+            <div key={t.key} className="text-[11px]" style={{ ...body, color: T.ashDim }}>
+              {t.key === SELF_KEY ? "Ticket" : t.callsign || t.name}: {t.picksLabel || "No team/role"}
+              {t.addons.length > 0 ? ` · ${t.addons.map((a) => (a.qty > 1 ? `${a.qty}× ${a.name}` : a.name)).join(", ")}` : ""}
+              {t.answers[PAIRUP_KEY] ? ` · Pair with: ${t.answers[PAIRUP_KEY]}` : ""}
+            </div>
+          ))}
           {rowFeedback?.uid === uid && (
             <div className="text-[12px] font-medium mt-0.5" style={{ ...body, color: rowFeedback.ok ? T.good : rowFeedback.neutral ? T.ash : T.alert }}>{rowFeedback.message}</div>
           )}
@@ -6663,7 +6940,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
             <button
               onClick={() => downloadCsv(
                 `${event.title} - Reserved Players.csv`,
-                ["Callsign", "Selected Option", ...selectionCsvColumns(event.selectionGroups).map((col) => col.label), "Rentals", "Reserved At", "Checked In", "Checked In At", "Paper Waiver", "Paid", "Amount Paid", "Refund Status", "Stripe Checkout Session ID"],
+                ["Callsign", "Selected Option", ...selectionCsvColumns(event.selectionGroups).map((col) => col.label), "Rentals", "Reserved At", "Checked In", "Checked In At", "Paper Waiver", "Paid", "Amount Paid", "Discount Code", "Discount", "Refund Status", "Stripe Checkout Session ID"],
                 bookings.map((b) => [
                   b.callsign,
                   b.selectedChoiceLabel || "",
@@ -6675,6 +6952,8 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                   b.paperWaiver ? "Yes" : "",
                   b.paid ? "Yes" : "No",
                   typeof b.amountPaidCents === "number" ? `$${(b.amountPaidCents / 100).toFixed(2)}` : "",
+                  b.discountCode || "",
+                  typeof b.discountCents === "number" && b.discountCents > 0 ? `$${(b.discountCents / 100).toFixed(2)}` : "",
                   b.refundStatus || "",
                   b.stripeCheckoutSessionId || "",
                 ])
@@ -6686,6 +6965,35 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
             </button>
           )}
         </div>
+        {regOn && regsReadable && bookings.length > 0 && !staffMode && (
+          <div className="flex justify-end -mt-1 mb-2">
+            <button
+              // One row per ticket (each child is its own row), every question its own column.
+              onClick={() => {
+                const qs = allQuestions(event.registration);
+                const headers = ["Booked By", "Ticket", "Adult/Child", "Callsign", "Team / Role", "Add-ons",
+                  ...(event.registration.teamAffiliation ? ["Pair With"] : []),
+                  ...(event.registration.emergencyContact ? ["Emergency Contact"] : []),
+                  ...qs.map((q) => q.label), "Missing Answers", "Answered", "Edited"];
+                const rows = bookings.flatMap((b) => ticketsFor(b).map((t) => [
+                  b.callsign, t.name, t.kind, t.callsign, t.picksLabel,
+                  t.addons.map((a) => (a.qty > 1 ? `${a.qty}x ${a.name}` : a.name)).join(", "),
+                  ...(event.registration.teamAffiliation ? [t.answers[PAIRUP_KEY] || ""] : []),
+                  ...(event.registration.emergencyContact ? [emergencyText(t.answers[EMERGENCY_KEY])] : []),
+                  ...qs.map((q) => answerText(q, t.answers[q.id])),
+                  t.missing.length ? t.missing.map((m) => m.label).join(" | ") : "",
+                  t.reg?.answeredAt?.toDate ? t.reg.answeredAt.toDate().toLocaleString() : "",
+                  t.reg?.editedAt?.toDate ? t.reg.editedAt.toDate().toLocaleString() : "",
+                ]));
+                downloadCsv(`${event.title} - Registration Answers.csv`, headers, rows);
+              }}
+              className="text-[11px] font-semibold transition-transform duration-100 active:scale-95"
+              style={{ ...body, color: T.accent }}
+            >
+              Export Answers CSV
+            </button>
+          </div>
+        )}
         {bookingsLoading ? (
           <div className="text-[13px] py-4 text-center" style={{ ...body, color: T.ashFaint }}>Loading…</div>
         ) : bookings.length === 0 ? (
@@ -6695,13 +7003,17 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
             {(() => {
               const checkedInCount = bookings.filter((b) => b.checkedIn).length;
               const notYetCount = bookings.length - checkedInCount;
+              const missingBookings = regOn && regsReadable ? bookings.filter((b) => missingCountFor(b) > 0 || b.answersMissing).length : 0;
               const FILTERS = [
                 { key: "all", label: `All (${bookings.length})` },
                 { key: "checkedIn", label: `Checked In (${checkedInCount})` },
                 { key: "notYet", label: `Not Yet (${notYetCount})` },
+                ...(regOn && regsReadable ? [{ key: "missing", label: `Answers Missing (${missingBookings})` }] : []),
+                ...(setupRows ? [{ key: "setup", label: `Setup Left (${bookings.filter(setupLeftFor).length})` }] : []),
               ];
               const filtered = bookings
-                .filter((b) => rosterFilter === "all" || (rosterFilter === "checkedIn" ? b.checkedIn : !b.checkedIn))
+                .filter((b) => rosterFilter === "all" || (rosterFilter === "setup" ? setupLeftFor(b) : rosterFilter === "missing" ? (missingCountFor(b) > 0 || b.answersMissing) : rosterFilter === "checkedIn" ? b.checkedIn : !b.checkedIn))
+                .filter(matchesRosterPick)
                 .filter((b) => {
                   const q = rosterSearch.trim().toLowerCase();
                   if (!q) return true;
@@ -6739,6 +7051,39 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                       </button>
                     ))}
                   </div>
+                  {rosterPickOptions.length > 0 && (
+                    <select value={rosterPick} onChange={(e) => setRosterPick(e.target.value)} className="w-full mb-3 px-3 text-[13px] outline-none"
+                      style={{ ...body, height: 42, background: T.panel, border: `1px solid ${rosterPick ? T.accent : T.line}`, borderRadius: 12, color: T.ash }}>
+                      <option value="">Show everyone</option>
+                      {["Roles", "Add-ons", "Answers"].map((grp) => {
+                        const opts = rosterPickOptions.filter((o) => o.group === grp);
+                        return opts.length ? <optgroup key={grp} label={grp}>{opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</optgroup> : null;
+                      })}
+                    </select>
+                  )}
+                  {rosterFilter === "setup" && filtered.length > 0 && (() => {
+                    const emails = [...new Set(filtered.map((b) => setupRows?.[b.uid]?.email).filter(Boolean))];
+                    return (
+                      <div className="p-3 mb-3 text-[12px]" style={{ ...body, color: T.ashDim, background: T.panel, borderRadius: 12, border: `1px solid ${T.line}` }}>
+                        <div className="mb-2">These players still have setup left before the event. Atlas emails guest-checkout players reminders automatically.</div>
+                        {filtered.map((b) => (
+                          <div key={b.uid} className="flex justify-between gap-2 py-0.5">
+                            <span style={{ color: T.ash }}>{signatures.find((s) => s.uid === b.uid)?.signedName || b.callsign}</span>
+                            <span className="text-right" style={{ color: T.ashFaint }}>{setupLabel(b)}</span>
+                          </div>
+                        ))}
+                        {emails.length > 0 && (
+                          <button
+                            onClick={() => { navigator.clipboard?.writeText(emails.join(", ")).then(() => { setSetupCopied(true); setTimeout(() => setSetupCopied(false), 2000); }).catch(() => {}); }}
+                            className="mt-2 px-3 text-[12px] font-semibold"
+                            style={{ ...body, minHeight: 36, color: T.ash, background: T.panelAlt, borderRadius: 999 }}
+                          >
+                            {setupCopied ? "Copied" : `Copy guest emails (${emails.length})`}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {filtered.length === 0 ? (
                     <p className="text-[12px] mb-5" style={{ ...body, color: T.ashFaint }}>No one matches.</p>
                   ) : (
@@ -6834,6 +7179,51 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
           signatures={allSignatures}
           onClose={() => setShowManualCheckIn(false)}
         />
+      )}
+
+      {answersTarget && (
+        <div className="fixed inset-0 flex items-end sm:items-center justify-center" style={{ background: "rgba(0,0,0,0.5)", zIndex: 2000 }} onClick={() => setAnswersTarget(null)}>
+          <div onClick={(e) => e.stopPropagation()} className="w-full max-h-[85vh] overflow-y-auto p-5" style={{ background: T.panel, borderRadius: 14, maxWidth: 520 }}>
+            <div className="flex items-center justify-between mb-3">
+              <div className="text-[16px] font-bold" style={{ ...body, color: T.ash }}>Answers · {answersTarget.callsign}</div>
+              <button onClick={() => setAnswersTarget(null)} className="text-[13px] font-semibold" style={{ ...body, color: T.accent }}>Close</button>
+            </div>
+            {answersTarget.answersMissing && (
+              <p className="text-[12px] mb-3" style={{ ...body, color: T.alert }}>This booking's checkout details didn't arrive. Atlas has been told; the player will be asked for their answers.</p>
+            )}
+            {ticketsFor(answersTarget).map((t) => (
+              <div key={t.key} className="mb-4 pb-3" style={{ borderBottom: `1px solid ${T.line}` }}>
+                <div className="text-[13px] font-semibold" style={{ ...body, color: T.ash }}>{t.name}{t.callsign && t.callsign !== t.name ? ` · ${t.callsign}` : ""} <span style={{ color: T.ashFaint, fontWeight: 400 }}>· {t.kind}</span></div>
+                <div className="text-[11px] mb-2" style={{ ...body, color: T.ashDim }}>
+                  {[t.picksLabel, t.addons.map((a) => a.name).join(", ")].filter(Boolean).join(" · ") || "No team/role"}
+                  {t.reg?.editedAt?.toDate ? ` · edited ${t.reg.editedAt.toDate().toLocaleDateString()}` : ""}
+                </div>
+                {event.registration.emergencyContact && (
+                  <div className="mb-1.5">
+                    <div className="text-[11px]" style={{ ...body, color: T.ashFaint }}>Emergency contact</div>
+                    <div className="text-[13px]" style={{ ...body, color: t.answers[EMERGENCY_KEY] ? T.ash : T.alert }}>{emergencyText(t.answers[EMERGENCY_KEY]) || "Not answered"}</div>
+                  </div>
+                )}
+                {t.answers[PAIRUP_KEY] && (
+                  <div className="mb-1.5">
+                    <div className="text-[11px]" style={{ ...body, color: T.ashFaint }}>Pair with</div>
+                    <div className="text-[13px]" style={{ ...body, color: T.ash }}>{t.answers[PAIRUP_KEY]}</div>
+                  </div>
+                )}
+                {shownQuestions(event.registration, t.ctx, t.answers).map(({ question: q }) => {
+                  const text = answerText(q, t.answers[q.id]);
+                  const needed = t.missing.some((m) => m.id === q.id);
+                  return (
+                    <div key={q.id} className="mb-1.5">
+                      <div className="text-[11px] whitespace-pre-line" style={{ ...body, color: T.ashFaint }}>{q.label}</div>
+                      <div className="text-[13px] whitespace-pre-line" style={{ ...body, color: text ? T.ash : needed ? T.alert : T.ashFaint }}>{text || (needed ? "Not answered" : "—")}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {moveTarget && (
@@ -8356,6 +8746,58 @@ function OwnerFeedbackSection() {
   );
 }
 
+// Organizer logo (Phase C, 2026-12-10): shown on the guest checkout page and
+// the ticket emails. Saved on the owners doc and copied onto each of the
+// organizer's events (players can't read owners docs), like hostName.
+function OrganizerLogoSetting({ uid, logoUrl }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const applyEverywhere = async (url) => {
+    await updateDoc(doc(db, "owners", uid), { organizerLogoUrl: url });
+    const snap = await getDocs(query(collection(db, "events"), where("hostOwnerId", "==", uid)));
+    await Promise.all(snap.docs.filter((d) => !d.data().deleted).map((d) => updateDoc(d.ref, { hostLogoUrl: url }).catch((err) => console.warn("logo copy", d.id, err?.code))));
+  };
+  const onPick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { setMsg({ ok: false, text: "Use a PNG, JPG or WebP image. A PNG with a transparent background looks best." }); return; }
+    if (file.size > 5 * 1024 * 1024) { setMsg({ ok: false, text: "That image is over 5 MB." }); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+      const r = ref(storage, `hostLogos/${uid}/logo-${Date.now()}.${ext}`);
+      await uploadBytes(r, file, { contentType: file.type, cacheControl: "public, max-age=3600" });
+      await applyEverywhere(await getDownloadURL(r));
+      setMsg({ ok: true, text: "Logo saved and added to your events." });
+    } catch (err) {
+      console.error("logo upload failed:", err);
+      setMsg({ ok: false, text: "Couldn't save the logo. Try again." });
+    } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    setBusy(true); setMsg(null);
+    try { await applyEverywhere(null); setMsg({ ok: true, text: "Logo removed." }); } catch { setMsg({ ok: false, text: "Couldn't remove it. Try again." }); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mb-6">
+      <Eyebrow>Organizer Logo</Eyebrow>
+      <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>Shown on your guest checkout page and players' ticket emails. A square PNG with a transparent background works best.</p>
+      <div className="flex items-center gap-3">
+        <div className="flex items-center justify-center flex-shrink-0" style={{ width: 64, height: 64, borderRadius: 12, background: "#002C48" }}>
+          {logoUrl ? <img src={logoUrl} alt="Your logo" style={{ maxWidth: 52, maxHeight: 52, objectFit: "contain" }} /> : <span className="text-[10px]" style={{ ...body, color: "rgba(255,255,255,0.6)" }}>No logo</span>}
+        </div>
+        <label className="px-3 py-2 text-[12px] font-semibold cursor-pointer" style={{ ...body, background: T.accent, color: T.onAccent, borderRadius: 999, opacity: busy ? 0.6 : 1 }}>
+          {busy ? "Saving…" : logoUrl ? "Replace logo" : "Upload logo"}
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={busy} onChange={onPick} />
+        </label>
+        {logoUrl && <button onClick={remove} disabled={busy} className="text-[12px] font-semibold" style={{ ...body, color: T.ashDim }}>Remove</button>}
+      </div>
+      {msg && <p className="text-[12px] mt-2" style={{ ...body, color: msg.ok ? T.good : T.alert }}>{msg.text}</p>}
+    </div>
+  );
+}
+
 function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
   // Organizer-only accounts have no field fee model to show.
   const showFieldFee = isFieldOwner || !isOrganizer;
@@ -8578,6 +9020,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
             <div className="mb-6">
               <PrimaryButton onClick={handleSaveCompany} disabled={companySaving || !companyName.trim() || companyName.trim() === (profile?.organizerName || "")}>{companySaving ? "Saving…" : "Save Company Name"}</PrimaryButton>
             </div>
+            <OrganizerLogoSetting uid={user?.uid} logoUrl={profile?.organizerLogoUrl || null} />
             <Eyebrow>Organizer Links</Eyebrow>
             <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>Shown to players on every one of your events. Use a Discord invite set to never expire.</p>
             <LinksForm value={orgLinks} onChange={setOrgLinks} />
@@ -10616,6 +11059,8 @@ export default function App() {
         newEventId={newEventId}
         allFields={allFields}
         onPublished={(ev) => { setPublishedEvent(ev); setOverlay("crewPrompt"); }}
+        organizerVerified={profile?.organizerVerified === true}
+        organizerLogoUrl={profile?.organizerLogoUrl || null}
       />
     );
   } else if (overlay === "roster" && rosterEvent) {
