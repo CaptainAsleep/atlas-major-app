@@ -1035,7 +1035,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
 
   const attention = [];
   if ((myFields.length > 0 || isOrganizer) && !profile?.payoutsEnabled) {
-    attention.push({ key: "payouts", tone: "accent", icon: TrendingUp, title: "Set up payouts", sub: "Players can't pay for bookings until this is done. Takes a few minutes.", onClick: onOpenPayouts });
+    attention.push({ key: "payouts", tone: "accent", icon: TrendingUp, title: "Set up payouts", sub: isOrganizer ? "You can't publish events until this is done, even free ones. Takes a few minutes." : "Players can't pay for bookings until this is done. Takes a few minutes.", onClick: onOpenPayouts });
   }
   if (missingWaivers > 0) {
     attention.push({ key: "waivers", tone: "alert", icon: FileSignature, title: `${missingWaivers} ${missingWaivers === 1 ? "player hasn't" : "players haven't"} signed the waiver`, sub: `${next.title} · open the roster`, onClick: () => onOpenRoster(next) });
@@ -1144,7 +1144,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
             <div className="mt-3 p-6 flex flex-col items-center text-center" style={card}>
               <Calendar size={22} color={T.ashDim} className="mb-2" />
               <div className="text-[14px] font-semibold mb-1" style={{ ...body, color: T.ash }}>No upcoming events</div>
-              <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>Create one: add the date and price, and publish when you're ready.{isOrganizer && !profile?.payoutsEnabled ? " Set up payouts first if it's a paid event." : ""}</p>
+              <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>Create one: add the date and price, and publish when you're ready.{isOrganizer && !profile?.payoutsEnabled ? " Set up payouts first: every event needs them to publish." : ""}</p>
               <PrimaryButton onClick={onCreateEvent} tone="accent">Create an event</PrimaryButton>
             </div>
           )
@@ -4317,15 +4317,12 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       setError("Venue name, address, city and state are required to publish — players need to know where to go.");
       return;
     }
-    // A paid event can't take payment until payouts are set up (the booking
-    // function refuses to start checkout for a host with no connected
-    // account), so publishing one would put a broken Reserve button in front
-    // of players. Drafts are still fine. Paid add-ons count too: a free
-    // ticket with a priced add-on still goes through checkout. (Field
-    // events keep their existing behavior; this gate is organizer events
-    // only.)
-    if (venueMode && !draft && !payoutsEnabled && ((!isFreeEvent && parsePrice(price) !== null) || addons.some((r) => r.name.trim() && (parsePrice(r.price) || 0) > 0) || groups.some((g) => g.choices.some((c) => c.label.trim() && (parsePrice(c.price) || 0) > 0)))) {
-      setError("Set up payouts first (Dashboard → Set up payouts) — players can't pay for a paid event until that's done. You can still save it as a draft.");
+    // Every Major needs payouts set up to publish, free or paid (Michael,
+    // 2026-12-13): Atlas Major is for real event organizers, not casual
+    // weekend games. publishMajorEvent enforces the same rule on the server.
+    // Drafts are still fine.
+    if (venueMode && !draft && !payoutsEnabled) {
+      setError("Set up payouts to publish (Dashboard → Set up payouts). Every Atlas Major event needs payouts set up before it goes live, including free events. You can still save it as a draft.");
       return;
     }
     if (!isFreeEvent && hasDayOfPrice) {
@@ -4805,7 +4802,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
               </div>
               <p className="text-[11px] mt-2" style={{ ...body, color: T.ashFaint }}>
                 {feeLocked ? "Locked because this event already has bookings." : "One flat price per ticket. You can change this until the first booking."}
-                {!payoutsEnabled && <span style={{ color: T.alert }}> Payouts aren't set up yet, so you can save a paid event as a draft but not publish it.</span>}
+                {!payoutsEnabled && <span style={{ color: T.alert }}> Payouts aren't set up yet, so you can save this event as a draft but not publish it.</span>}
               </p>
             </div>
           );
@@ -7823,8 +7820,8 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
         setPublishError("This draft is missing a date or venue details — open it with the pencil button and finish those first.");
         return;
       }
-      if (!isBlankPriceText(pev.price) && parsePrice(pev.price) !== null && !profile?.payoutsEnabled) {
-        setPublishError("Set up payouts first (Dashboard → Set up payouts) — players can't pay for a paid event until that's done.");
+      if (!profile?.payoutsEnabled) {
+        setPublishError("Set up payouts to publish (Dashboard → Set up payouts). Every Atlas Major event needs payouts set up before it goes live, including free events. You can still save it as a draft.");
         return;
       }
     }
