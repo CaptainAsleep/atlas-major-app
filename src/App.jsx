@@ -137,6 +137,14 @@ function reviewYear() {
 // newsworthy right after the holidays, through most of January. The
 // recap itself stays reachable year-round from Settings; this only gates
 // the nudge, never access to the screen.
+// Year in Review is only offered when the account has at least one live
+// (published, not deleted or canceled) event dated in the review year
+// (Michael, 2026-12-16). No events, no recap, no banner, no Settings row.
+function ownerHasYearInReview(events, year = reviewYear()) {
+  const y = String(year);
+  return (events || []).some((e) => !e.draft && !e.deleted && !e.canceled && (e.endDate || e.date || "").slice(0, 4) === y);
+}
+
 function isReviewWindow() {
   const now = new Date();
   const m = now.getMonth(); // 0-11
@@ -1048,7 +1056,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
       onClick: () => onOpenEvent(afterActionBanner.event),
     });
   }
-  if (isReviewWindow()) {
+  if (isReviewWindow() && ownerHasYearInReview(events)) {
     attention.push({ key: "yir", tone: "accent", icon: Calendar, title: `Your ${reviewYear()} Year in Review is ready`, sub: "See what this year looked like", onClick: onOpenYearInReview });
   }
   if (!pendingLoading) {
@@ -8855,7 +8863,7 @@ function OrganizerLogoSetting({ uid, logoUrl }) {
   );
 }
 
-function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
+function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, showYearInReview = false, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
   // Organizer-only accounts have no field fee model to show.
   const showFieldFee = isFieldOwner || !isOrganizer;
   const [rolesSaving, setRolesSaving] = useState(false);
@@ -9165,6 +9173,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
           </span>
           <ChevronRight size={16} color={T.ashFaint} />
         </button>
+        {showYearInReview && (
         <button
           onClick={onOpenYearInReview}
           className="w-full mb-6 p-4 flex items-center justify-between transition-transform duration-100 active:scale-[0.98]"
@@ -9173,6 +9182,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
           <span className="text-[13px] font-medium" style={{ ...body, color: T.ash }}>Year in Review</span>
           <ChevronRight size={16} color={T.ashFaint} />
         </button>
+        )}
 
         {(hasFields || isOrganizer) && onOpenStaff && (
           <>
@@ -11185,6 +11195,7 @@ export default function App() {
           onOpenBilling={() => setOverlay("billing")}
           onOpenPayouts={() => setOverlay("payouts")}
           onOpenYearInReview={() => setOverlay("yearInReview")}
+          showYearInReview={ownerHasYearInReview(allMyEvents)}
           onOpenStaff={() => setOverlay("staffManage")}
           onOpenDiscounts={() => setOverlay("discounts")}
           onLogout={handleLogout}
