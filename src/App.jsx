@@ -3222,6 +3222,46 @@ function selectionCsvColumns(groups) {
   return cols;
 }
 
+// Desktop editor (2026-12-16): the team-then-role picker the way players
+// see it, from the editor's unsaved teams and roles. Display only.
+function TeamsRolesPreview({ tr }) {
+  const [pick, setPick] = useState(null);
+  const teams = (tr.teams || []).filter((t) => (t.label || "").trim());
+  const team = teams.find((t) => t.id === pick) || teams[0] || null;
+  const roles = (tr.roles || []).filter((r) => (r.label || "").trim() && (!team || String(r.spots?.[team.id] ?? "") !== "0"));
+  const money = (v) => { const n = parseFloat(String(v || "").replace(/[^0-9.]/g, "")); return n > 0 ? ` · +$${n % 1 ? n.toFixed(2) : n}` : ""; };
+  const chip = (on) => ({ ...body, borderRadius: 12, border: `1px solid ${on ? "#1554B8" : "#2A3B57"}`, background: on ? "#1554B8" : "transparent", color: "#FFFFFF" });
+  return (
+    <div className="mt-3 p-5" style={{ borderRadius: 24, background: "#0F1A2B", border: `1px solid ${T.line}` }}>
+      {teams.length === 0 && roles.length === 0 ? (
+        <div className="text-[13px]" style={{ ...body, color: "#9FB4D3" }}>Add a team or a role to see the picker.</div>
+      ) : (<>
+        {teams.length > 1 && (<>
+          <div className="text-[12px]" style={{ ...body, color: "#9FB4D3" }}>Pick your team</div>
+          <div className="flex flex-wrap gap-2 mt-2 mb-4">
+            {teams.map((t) => (
+              <button key={t.id} onClick={() => setPick(t.id)} className="flex-1 text-[13px] font-semibold py-2.5 px-2" style={chip(team?.id === t.id)}>{t.label}{money(t.price)}</button>
+            ))}
+          </div>
+        </>)}
+        {roles.length > 0 && (<>
+          <div className="text-[12px]" style={{ ...body, color: "#9FB4D3" }}>{team ? `Pick your role on ${team.label}` : "Pick your role"}</div>
+          <div className="flex flex-col gap-2 mt-2">
+            {roles.map((r) => {
+              const spots = team ? r.spots?.[team.id] : null;
+              return (
+                <div key={r.key} className="flex justify-between gap-2 text-[13px] py-2.5 px-3" style={{ ...body, borderRadius: 12, border: "1px solid #2A3B57", color: "#FFFFFF" }}>
+                  <span>{r.label}</span><span style={{ color: "#9FB4D3" }}>{spots ? `${spots} spots` : "Open"}{money(r.price)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </>)}
+      </>)}
+    </div>
+  );
+}
+
 function TeamsRolesEditor({ tr, setTr, lockedIds }) {
   const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash };
   const headStyle = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
@@ -3761,6 +3801,7 @@ function cleanChronoRows(rows) {
 }
 
 function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", hostLinks = null, payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished, organizerVerified = false, organizerLogoUrl = null }) {
+  const isDesktop = useIsDesktop();
   // Guest checkout (Phase C): sell from the organizer's own website.
   // Verified organizers only; the server checks too.
   const [guestCheckoutOn, setGuestCheckoutOn] = useState(existing?.guestCheckout === true);
@@ -4439,7 +4480,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
     ["Check-in patch", patchImageUrl ? "Yes" : "None"],
   ];
-  return (
+  const editorView = (
     <div className="h-full relative">
     <div ref={editorScrollRef} className="h-full overflow-y-auto overflow-x-hidden" style={{ ...flatBg, paddingBottom: 120 }}>
       <div className="flex items-center gap-2 px-3 pt-3">
@@ -4460,7 +4501,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       {/* More than 6 steps don't fit as labels on a 390px phone (each cell is
           ~45px), so the long editor shows numbers under the bars and names
           only the current step on the line below. */}
-      <div className={`grid px-5 pt-4 ${EDIT_STEPS.length > 6 ? "gap-1" : "gap-1.5"}`} style={{ gridTemplateColumns: `repeat(${EDIT_STEPS.length}, minmax(0, 1fr))` }}>
+      <div className={`grid px-5 pt-4 lg:hidden ${EDIT_STEPS.length > 6 ? "gap-1" : "gap-1.5"}`} style={{ gridTemplateColumns: `repeat(${EDIT_STEPS.length}, minmax(0, 1fr))` }}>
         {EDIT_STEPS.map((label, i) => (
           <button key={label} onClick={() => setStep(i)} className="text-left" style={{ minHeight: EDIT_STEPS.length > 6 ? 40 : 36 }} aria-current={step === i ? "step" : undefined} aria-label={`Step ${i + 1}: ${label}`}>
             <div style={{ height: 4, borderRadius: 2, background: i <= step ? T.accent : T.line }} />
@@ -4469,7 +4510,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         ))}
       </div>
       {EDIT_STEPS.length > 6 && (
-        <div className="px-5 text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.08em", color: T.ashDim }}>
+        <div className="px-5 text-[10px] font-semibold uppercase lg:hidden" style={{ ...mono, letterSpacing: "0.08em", color: T.ashDim }}>
           Step {step + 1} of {EDIT_STEPS.length} · {EDIT_STEPS[step]}
         </div>
       )}
@@ -5245,6 +5286,35 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         </button>
       )}
     </div>
+    </div>
+  );
+  // Desktop (2026-12-16): steps in a list on the left, the step in the
+  // middle, and on Teams a live preview of the player's picker on the right.
+  if (!isDesktop) return editorView;
+  return (
+    <div className="h-full flex">
+      <nav aria-label="Editor steps" className="h-full overflow-y-auto flex-shrink-0" style={{ width: 250, borderRight: `1px solid ${T.line}`, padding: "28px 16px" }}>
+        <div className="text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.12em", color: T.accent }}>{existing ? "Edit event" : "New event"}</div>
+        <div className="text-[24px] font-bold leading-tight mt-1 mb-5 break-words" style={{ ...cond, color: T.ash }}>{title || "Untitled event"}</div>
+        <ol className="flex flex-col gap-1" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {EDIT_STEPS.map((label, i) => (
+            <li key={label}>
+              <button onClick={() => setStep(i)} aria-current={step === i ? "step" : undefined} className="w-full flex items-center gap-3 text-left text-[14px]" style={{ ...body, minHeight: 44, padding: "0 10px", borderRadius: 10, background: step === i ? T.tint : "transparent", color: step === i ? T.accent : i < step ? T.ash : T.ashDim, fontWeight: step === i ? 600 : 400 }}>
+                <span className="flex items-center justify-center flex-shrink-0 text-[12px] font-semibold" style={{ ...mono, width: 24, height: 24, borderRadius: 999, background: i < step ? T.good : i === step ? T.accent : T.panelAlt, color: i <= step ? T.onAccent : T.ashDim }}>{i < step ? "\u2713" : i + 1}</span>
+                {label}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </nav>
+      <div className="h-full flex-1 min-w-0 relative"><div className="h-full relative mx-auto" style={{ maxWidth: 760 }}>{editorView}</div></div>
+      {EDIT_STEPS[step] === "Teams" && (
+        <aside aria-label="Player preview" className="h-full overflow-y-auto flex-shrink-0" style={{ width: 340, borderLeft: `1px solid ${T.line}`, padding: "28px 22px" }}>
+          <div className="text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.12em", color: T.ashFaint }}>What players see</div>
+          <TeamsRolesPreview tr={teamsRoles} />
+          <div className="text-[12px] mt-3" style={{ ...body, color: T.ashFaint }}>Updates as you type, so you can check the picker before you publish.</div>
+        </aside>
+      )}
     </div>
   );
 }
@@ -11316,7 +11386,7 @@ export default function App() {
   }
 
   // Desktop Events (2026-12-16): the list on the left, the open event on the right.
-  let desktopWide = showNav && activeTab === "dashboard";
+  let desktopWide = (showNav && activeTab === "dashboard") || overlay === "eventEdit";
   if (isDesktop && activeTab === "events" && (showNav || overlay === "eventOverview")) {
     const paneOpen = overlay === "eventOverview";
     content = (
