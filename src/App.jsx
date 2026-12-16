@@ -4946,18 +4946,29 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         <>
         <TeamsRolesEditor tr={teamsRoles} setTr={setTeamsRoles} lockedIds={lockedIds} />
         <div className="mb-2 flex items-center justify-between">
-          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Other Questions</label>
-          <button onClick={addGroup} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Question</button>
+          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Pick-one questions</label>
+          <button onClick={addGroup} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add question</button>
         </div>
-        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          Priced or capped picks, like attendee type or weapon class. Each gets one answer per booking. For sign-up info like emergency contacts or sniper questions, use the Form step.
+        <p className="text-[12px] mb-2 -mt-1" style={{ ...body, color: T.ashDim }}>
+          A question where the player picks one answer from your list when they book. An answer can cost extra or have limited spots, and Atlas stops offering it once it&apos;s full.
+        </p>
+        <div className="mb-3 px-3 py-2.5" style={{ background: T.panelAlt, borderRadius: 10 }}>
+          <div className="text-[9px] font-semibold uppercase mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.06em" }}>For example</div>
+          <ul className="text-[12px] flex flex-col gap-0.5" style={{ ...body, color: T.ashDim, listStyle: "none", margin: 0, padding: 0 }}>
+            <li><b style={{ color: T.ash }}>Attendee type:</b> Player · Media (4 spots)</li>
+            <li><b style={{ color: T.ash }}>Camping:</b> Tent site +$10 (20 spots) · No camping</li>
+            <li><b style={{ color: T.ash }}>Weapon class:</b> AEG · HPA · Bolt-action sniper (6 spots)</li>
+          </ul>
+        </div>
+        <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>
+          Typed answers, like an emergency contact or a sniper&apos;s loadout, go in the Form step. Things players buy on top of their ticket go in Add-ons below.
         </p>
         {groups.map((g, gi) => {
           const groupLocked = lockedIds.has(g.id);
           return (
             <div key={g.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
               <div className="flex gap-2 mb-2">
-                <input value={g.label} onChange={(e) => updateGroup(gi, { label: e.target.value })} placeholder="Question, e.g. Attendee type"
+                <input value={g.label} onChange={(e) => updateGroup(gi, { label: e.target.value })} placeholder="Question, e.g. Camping"
                   className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
                 {!groupLocked && (
                   <button onClick={() => removeGroup(gi)} className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
@@ -4976,7 +4987,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
               )}
               {g.choices.map((c, ci) => (
                 <div key={c.id} className="flex gap-2 mb-2">
-                  <input value={c.label} onChange={(e) => updateGroupChoice(gi, ci, "label", e.target.value)} placeholder="e.g. Player, Media"
+                  <input value={c.label} onChange={(e) => updateGroupChoice(gi, ci, "label", e.target.value)} placeholder="Answer, e.g. Tent site"
                     className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
                   <input value={c.price} onChange={(e) => updateGroupChoice(gi, ci, "price", e.target.value)} placeholder="$0"
                     className="w-16 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
@@ -5003,15 +5014,27 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         <>
         <div className="mb-2 flex items-center justify-between">
           <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Add-ons</label>
-          <button onClick={addAddon} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Add-on</button>
+          <button onClick={addAddon} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add add-on</button>
         </div>
-        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          Optional extras players can add when they book — a rental, a gear pack, a meal. Set how many you have and Atlas stops selling at zero (blank = unlimited). Max per person lets a player take more than one. Atlas's fee applies to the whole total and comes out of your payout.
+        <p className="text-[12px] mb-2 -mt-1" style={{ ...body, color: T.ashDim }}>
+          Optional things players can buy with their ticket. Unlike a pick-one question, players can skip them or take more than one.
+        </p>
+        <div className="mb-3 px-3 py-2.5" style={{ background: T.panelAlt, borderRadius: 10 }}>
+          <div className="text-[9px] font-semibold uppercase mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.06em" }}>For example</div>
+          <ul className="text-[12px] flex flex-col gap-0.5" style={{ ...body, color: T.ashDim, listStyle: "none", margin: 0, padding: 0 }}>
+            <li><b style={{ color: T.ash }}>Rental rifle package</b> · $35 · 15 available</li>
+            <li><b style={{ color: T.ash }}>Event patch</b> · $8 · up to 3 per person</li>
+            <li><b style={{ color: T.ash }}>Saturday dinner plate</b> · $12</li>
+            <li><b style={{ color: T.ash }}>Ghillie suit rental</b> · $15 · Snipers only</li>
+          </ul>
+        </div>
+        <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>
+          Quantity available: Atlas stops selling at zero (blank = unlimited). Max per person: how many one player can take. Atlas&apos;s fee applies to the whole total and comes out of your payout.
         </p>
         {addons.map((r, i) => (
           <div key={r.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
             <div className="flex gap-2 mb-2">
-              <input value={r.name} onChange={(e) => updateAddon(i, "name", e.target.value)} placeholder="Add-on name"
+              <input value={r.name} onChange={(e) => updateAddon(i, "name", e.target.value)} placeholder="Name, e.g. Rental rifle package"
                 className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
               <input value={r.price} onChange={(e) => updateAddon(i, "price", e.target.value)} placeholder="$30 / Free"
                 className="w-20 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
@@ -5019,9 +5042,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
                 <Trash2 size={14} color={T.alert} />
               </button>
             </div>
-            <input value={r.includes} onChange={(e) => updateAddon(i, "includes", e.target.value)} placeholder="What's included"
+            <input value={r.includes} onChange={(e) => updateAddon(i, "includes", e.target.value)} placeholder="What's included, e.g. rifle, mask, 2 mags"
               className="w-full mb-2 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-            <input value={r.availability} onChange={(e) => updateAddon(i, "availability", e.target.value)} placeholder="Availability note"
+            <input value={r.availability} onChange={(e) => updateAddon(i, "availability", e.target.value)} placeholder="Note, e.g. Pick up at the check-in desk"
               className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
             <div className="flex gap-2 mt-2">
               <label className="flex-1 min-w-0">
