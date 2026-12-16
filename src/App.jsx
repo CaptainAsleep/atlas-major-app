@@ -7815,7 +7815,8 @@ function OwnerSideRail({ active, onNavigate, onScan, profile }) {
         )}
         <div className="min-w-0">
           <div className="text-[18px] font-bold uppercase leading-none" style={{ ...cond, color: T.ash, letterSpacing: "0.02em" }}>{APP_LABEL}</div>
-          {profile?.name && <div className="text-[12px] truncate mt-1" style={{ ...body, color: T.ashDim }}>{profile.name}</div>}
+          {/* The event company name (Settings), falling back to the person's name. */}
+          {(profile?.organizerName || profile?.name) && <div className="text-[12px] truncate mt-1" style={{ ...body, color: T.ashDim }}>{profile.organizerName || profile.name}</div>}
         </div>
       </div>
       <button onClick={onScan} className="flex items-center justify-center gap-2 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, height: 44, borderRadius: 12, background: T.accent, color: T.onAccent, marginBottom: 14 }}>
