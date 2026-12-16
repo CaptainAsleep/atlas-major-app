@@ -7804,9 +7804,15 @@ function OwnerSideRail({ active, onNavigate, onScan, profile }) {
   return (
     <nav aria-label="Main" className="flex-shrink-0 flex flex-col gap-1.5 overflow-y-auto" style={{ width: 232, background: T.panel, borderRight: `1px solid ${T.line}`, padding: "24px 14px" }}>
       <div className="flex items-center gap-2.5" style={{ padding: "0 8px 18px" }}>
-        <div className="flex items-center justify-center flex-shrink-0" style={{ width: 34, height: 34, borderRadius: 10, background: T.accent }}>
-          <span className="text-[20px] font-bold" style={{ ...cond, color: T.onAccent }}>A</span>
-        </div>
+        {/* The organizer's company logo (uploaded for guest checkout) when they
+            have one; otherwise the Atlas "A". (2026-12-16) */}
+        {profile?.organizerLogoUrl ? (
+          <img src={profile.organizerLogoUrl} alt="" className="flex-shrink-0" style={{ width: 34, height: 34, borderRadius: 10, objectFit: "contain", background: T.panelAlt, border: `1px solid ${T.line}` }} />
+        ) : (
+          <div className="flex items-center justify-center flex-shrink-0" style={{ width: 34, height: 34, borderRadius: 10, background: T.accent }}>
+            <span className="text-[20px] font-bold" style={{ ...cond, color: T.onAccent }}>A</span>
+          </div>
+        )}
         <div className="min-w-0">
           <div className="text-[18px] font-bold uppercase leading-none" style={{ ...cond, color: T.ash, letterSpacing: "0.02em" }}>{APP_LABEL}</div>
           {profile?.name && <div className="text-[12px] truncate mt-1" style={{ ...body, color: T.ashDim }}>{profile.name}</div>}
