@@ -7511,9 +7511,9 @@ function SignedWaiverModal({ activity, event, onClose }) {
           <div className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
             <div className="text-[14px] font-medium" style={{ ...body, color: T.ash }}>{activity.signedName}</div>
             {signedAtStr && <div className="text-[11px] mt-0.5" style={{ ...mono, color: T.ashFaint }}>{signedAtStr}</div>}
-            {activity.signedVia === "guest_page" && (
+            {(activity.signedVia === "guest_page" || activity.signedVia === "email_link") && (
               <div className="text-[11px] mt-1" style={{ ...body, color: T.ashDim }}>
-                {activity.signedByBuyer ? `Signed on guest checkout by ${activity.signedBy || "the buyer"}, who bought this ticket` : "Signed on guest checkout"}
+                {activity.signedVia === "email_link" ? "Signed from the waiver link in their ticket email" : activity.signedByBuyer ? `Signed on guest checkout by ${activity.signedBy || "the buyer"}, who bought this ticket` : "Signed on guest checkout"}
               </div>
             )}
           </div>
@@ -7524,7 +7524,9 @@ function SignedWaiverModal({ activity, event, onClose }) {
               <div className="text-[12px] font-semibold" style={{ ...display, color: T.ash }}>Proof of signature</div>
             </div>
             <p className="text-[11px]" style={{ ...body, color: T.ashDim }}>
-              {activity.signedVia === "guest_page"
+              {activity.signedVia === "email_link"
+                ? `${activity.signedName} signed this from the private waiver link Atlas emailed them with their ticket: they scrolled through the full waiver, ticked an explicit agreement box and typed their full name, which had to match the name on their ticket. Atlas recorded the time, IP address and browser. Once created, it can't be edited or deleted by anyone, not them and not Atlas. Whether a specific waiver's wording holds up depends on your state's law; worth a quick check with your own attorney.`
+                : activity.signedVia === "guest_page"
                 ? `${activity.signedByBuyer ? `${activity.signedBy || "The buyer"} signed this for ${activity.signedName} as part of their order` : `${activity.signedName} signed this`} on the guest checkout page before paying: they scrolled through the full waiver, ticked an explicit agreement box and typed their full name, which had to match the buyer's name on the order. Atlas recorded the time, IP address and browser. Once created, it can't be edited or deleted by anyone, not them and not Atlas. Whether a specific waiver's wording holds up, and whether one adult can sign for another, depends on your state's law; worth a quick check with your own attorney.`
                 : <>{activity.signedName}'s name came straight from their own Atlas account, not typed in freehand, and this record only exists because they scrolled through the full waiver and checked an explicit agreement box before submitting. Once created, it can't be edited or deleted by anyone — not them, not Atlas. Under the U.S. ESIGN Act, that's a legally valid electronic signature. Whether a specific waiver's wording holds up is a separate question that depends on your state's law and the waiver's own terms — worth a quick check with your own attorney if it's ever actually tested.</>}
             </p>
