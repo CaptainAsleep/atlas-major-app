@@ -3,7 +3,7 @@ import {
   Shield, LogOut, ChevronLeft, ChevronRight, Search, Plus, Trash2, Check, Ban,
   ArrowRight, Calendar, MapPin, Copy, FileSignature, Image as ImageIcon, TrendingUp,
   Settings, Users, LayoutDashboard, Pencil, QrCode, X, RotateCcw, ExternalLink, PartyPopper, Ticket, Share2,
-  Home, Menu, ScanLine, Sun, Moon, MoreHorizontal, BarChart3,} from "lucide-react";
+  Home, Menu, ScanLine, Sun, Moon, MoreHorizontal, BarChart3, ChevronUp, ChevronDown,} from "lucide-react";
 import QRCode from "qrcode";
 import { useOwnerAuth } from "./hooks/useOwnerAuth";
 import { CURRENT_TERMS_VERSION, TERMS_OF_USE, PRIVACY_POLICY, EULA, ORGANIZER_TERMS_VERSION, ORGANIZER_TERMS_OF_USE, ORGANIZER_PRIVACY_POLICY, ORGANIZER_EULA, STAFF_AGREEMENT_VERSION, staffAgreementText } from "./legalText";
@@ -507,25 +507,53 @@ const LINK_FIELDS = [
 // [{ label, url }]. Events saved before then have a single links.other
 // { label, url }; it's read in as the first custom row and saved back as
 // custom, so `other` disappears on the next save.
+// Link order (2026-12-18, Michael): every link, fixed or custom, is one list
+// the organizer can reorder; saved as links.order, e.g.
+// ["website", "custom:0", "discord"] ("custom:N" = links.custom[N]). Players
+// see links in that order. Links saved before this have no order and show
+// in the old fixed order. MIRROR: atlas-players-app/src/lib/eventLinks.js.
 const MAX_CUSTOM_LINKS = 10;
+// Form value: { rows: [{ kind, label, url }] }, kind = a LINK_FIELDS key or
+// "custom". Filled links first (saved order), empty fixed slots last.
 function linksToForm(links) {
-  const v = {};
-  LINK_FIELDS.forEach((f) => { v[f.key] = links?.[f.key] || ""; });
-  const custom = Array.isArray(links?.custom) ? links.custom : [];
-  const legacy = links?.other?.url ? [links.other] : [];
-  v.custom = [...legacy, ...custom].map((l) => ({ label: l?.label || "", url: l?.url || "" }));
-  return v;
+  const fixedUrl = (k) => links?.[k] || "";
+  const custom = [...(links?.other?.url ? [links.other] : []), ...(Array.isArray(links?.custom) ? links.custom : [])]
+    .map((l) => ({ kind: "custom", label: l?.label || "", url: l?.url || "" }));
+  const legacyOffset = links?.other?.url ? 1 : 0;
+  const rows = [];
+  const usedFixed = new Set();
+  const usedCustom = new Set();
+  if (Array.isArray(links?.order)) {
+    for (const tok of links.order) {
+      if (typeof tok !== "string") continue;
+      const m = /^custom:(\d+)$/.exec(tok);
+      if (m) {
+        const i = Number(m[1]) + legacyOffset;
+        if (custom[i] && !usedCustom.has(i)) { usedCustom.add(i); rows.push(custom[i]); }
+      } else if (LINK_FIELDS.some((f) => f.key === tok) && fixedUrl(tok) && !usedFixed.has(tok)) {
+        usedFixed.add(tok);
+        rows.push({ kind: tok, label: "", url: fixedUrl(tok) });
+      }
+    }
+  }
+  LINK_FIELDS.forEach((f) => { if (fixedUrl(f.key) && !usedFixed.has(f.key)) { usedFixed.add(f.key); rows.push({ kind: f.key, label: "", url: fixedUrl(f.key) }); } });
+  custom.forEach((r, i) => { if (!usedCustom.has(i)) rows.push(r); });
+  LINK_FIELDS.forEach((f) => { if (!usedFixed.has(f.key)) rows.push({ kind: f.key, label: "", url: "" }); });
+  return { rows };
 }
 // -> { links } (null when empty) or { error }
 function linksFromForm(v) {
   const out = {};
-  for (const f of LINK_FIELDS) {
-    const url = normalizeWebUrl(v?.[f.key]);
-    if (url === null) return { error: `${f.label} link doesn't look like a valid web address.` };
-    if (url) out[f.key] = url;
-  }
   const custom = [];
-  for (const row of (v?.custom || [])) {
+  const order = [];
+  for (const row of (v?.rows || [])) {
+    const f = LINK_FIELDS.find((x) => x.key === row?.kind);
+    if (f) {
+      const url = normalizeWebUrl(row.url);
+      if (url === null) return { error: `${f.label} link doesn't look like a valid web address.` };
+      if (url && !out[f.key]) { out[f.key] = url; order.push(f.key); }
+      continue;
+    }
     const label = String(row?.label || "").trim().slice(0, 30);
     const url = normalizeWebUrl(row?.url);
     if (url === null) return { error: `${label || "A custom"} link doesn't look like a valid web address.` };
@@ -534,37 +562,59 @@ function linksFromForm(v) {
       continue;
     }
     if (!label) return { error: "Each custom link needs a label, like “Night Vision Rentals”." };
-    if (custom.length < MAX_CUSTOM_LINKS) custom.push({ label, url });
+    if (custom.length < MAX_CUSTOM_LINKS) { order.push(`custom:${custom.length}`); custom.push({ label, url }); }
   }
   if (custom.length) out.custom = custom;
+  if (order.length) out.order = order;
   return { links: Object.keys(out).length ? out : null };
 }
 function LinksForm({ value, onChange }) {
-  const set = (k, val) => onChange({ ...value, [k]: val });
-  const custom = value.custom || [];
-  const setRow = (i, patch) => set("custom", custom.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const rows = value.rows || [];
+  const setRows = (next) => onChange({ ...value, rows: next });
+  const setRow = (i, patch) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= rows.length) return;
+    const next = rows.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    setRows(next);
+  };
+  const customCount = rows.filter((r) => r.kind === "custom").length;
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash };
+  const iconBtn = (disabled) => ({ background: T.panelAlt, borderRadius: T.rPill, opacity: disabled ? 0.35 : 1 });
   return (
     <div className="mb-2">
-      {LINK_FIELDS.map((f) => (
-        <TextField key={f.key} label={f.label} value={value[f.key] || ""} onChange={(val) => set(f.key, val)} placeholder={f.placeholder} />
-      ))}
-      <label className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Other links</label>
-      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>Rentals, apparel, a gear guide. Each shows as its own button.</p>
-      {custom.map((r, i) => (
-        <div key={i} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
-          <div className="flex gap-2 mb-2">
-            <input value={r.label} onChange={(e) => setRow(i, { label: e.target.value.slice(0, 30) })} placeholder="Label, e.g. Night Vision Rentals"
-              className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-            <button onClick={() => set("custom", custom.filter((_, j) => j !== i))} aria-label="Remove link" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
-              <Trash2 size={14} color={T.alert} />
-            </button>
+      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>Players see your links in this order. Use the arrows to move one. Add rentals, apparel or a gear guide with + Add link; each shows as its own button.</p>
+      {rows.map((r, i) => {
+        const f = LINK_FIELDS.find((x) => x.key === r.kind);
+        return (
+          <div key={i} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <div className="flex items-center gap-2 mb-2">
+              {f ? (
+                <div className="flex-1 min-w-0 text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>{f.label}</div>
+              ) : (
+                <input value={r.label} onChange={(e) => setRow(i, { label: e.target.value.slice(0, 30) })} placeholder="Label, e.g. Night Vision Rentals"
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
+              )}
+              <button onClick={() => move(i, -1)} disabled={i === 0} aria-label="Move link up" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={iconBtn(i === 0)}>
+                <ChevronUp size={15} color={T.ash} />
+              </button>
+              <button onClick={() => move(i, 1)} disabled={i === rows.length - 1} aria-label="Move link down" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={iconBtn(i === rows.length - 1)}>
+                <ChevronDown size={15} color={T.ash} />
+              </button>
+              {!f && (
+                <button onClick={() => setRows(rows.filter((_, j) => j !== i))} aria-label="Remove link" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                  <Trash2 size={14} color={T.alert} />
+                </button>
+              )}
+            </div>
+            <input value={r.url} onChange={(e) => setRow(i, { url: e.target.value })} placeholder={f ? f.placeholder : "https://…"} inputMode="url" autoCapitalize="none"
+              className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
           </div>
-          <input value={r.url} onChange={(e) => setRow(i, { url: e.target.value })} placeholder="https://…" inputMode="url" autoCapitalize="none"
-            className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-        </div>
-      ))}
-      {custom.length < MAX_CUSTOM_LINKS && (
-        <button onClick={() => set("custom", [...custom, { label: "", url: "" }])} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add link</button>
+        );
+      })}
+      {customCount < MAX_CUSTOM_LINKS && (
+        <button onClick={() => setRows([...rows, { kind: "custom", label: "", url: "" }])} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add link</button>
       )}
     </div>
   );
