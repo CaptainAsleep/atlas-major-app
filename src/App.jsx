@@ -8220,9 +8220,11 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
           <div onClick={(e) => e.stopPropagation()} className="w-full p-5" style={{ background: T.panel, borderRadius: 8, maxWidth: 340 }}>
             <div className="text-[15px] font-semibold mb-1" style={{ ...display, color: T.ash }}>Cancel this event?</div>
             <p className="text-[13px] mb-4" style={{ ...body, color: T.ashDim }}>
-              "{confirmCancel.title}" will be marked canceled — anyone who reserved or favorited it will see that. Any player who already paid for a ticket gets a digital voucher, good for a future event {confirmCancel.isMajor ? "you run" : "at this field"}, instead of a refund. This keeps the real record, unlike delete, and can be reversed by editing the event again.
+              {profile?.noCancelVouchers
+                ? <>"{confirmCancel.title}" will be marked canceled. Anyone who reserved or favorited it will see that, and players get a notice that you'll contact them about their ticket. No vouchers are issued: refunds are up to you.</>
+                : <>"{confirmCancel.title}" will be marked canceled — anyone who reserved or favorited it will see that. Any player who already paid for a ticket gets a digital voucher, good for a future event {confirmCancel.isMajor ? "you run" : "at this field"}, instead of a refund. This keeps the real record, unlike delete, and can be reversed by editing the event again.</>}
             </p>
-            <label className="block mb-4">
+            {!profile?.noCancelVouchers && <label className="block mb-4">
               <span className="block text-[11px] font-semibold uppercase mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Vouchers expire after (days)</span>
               <input
                 type="number"
@@ -8234,7 +8236,7 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
                 className="w-full px-3 py-2 text-[13px]"
                 style={{ ...body, color: T.ash, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 6 }}
               />
-            </label>
+            </label>}
             {cancelError && (
               <p className="text-[12px] mb-3" style={{ ...body, color: T.alert }}>{cancelError}</p>
             )}
@@ -10837,6 +10839,28 @@ function StaffVerifyEmailScreen({ email, sent, onCheck, onResend, onLogout }) {
   );
 }
 
+// Keep your place across a reload (2026-12-18, Michael): the update toast or
+// a browser refresh used to drop organizers back on the Dashboard. The tab
+// and the open screen (with its event) are saved to sessionStorage and put
+// back once events load. The event editor isn't restored: its unsaved
+// typing can't survive a reload anyway.
+const NAV_KEY = "atlas-major-nav-v1";
+const NAV_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const NAV_TABS = new Set(["dashboard", "events", "analytics", "roster", "settings"]);
+const NAV_EVENT_OVERLAYS = new Set(["roster", "checkIn", "packCheck", "eventOverview", "eventAnalytics", "eventStaff"]);
+const NAV_PLAIN_OVERLAYS = new Set(["discounts", "staffManage", "payouts", "billing", "yearInReview"]);
+function readSavedNav() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(NAV_KEY) || "null");
+    if (!s || !(Date.now() - (s.at || 0) < NAV_MAX_AGE_MS)) return null;
+    const tab = NAV_TABS.has(s.activeTab) ? s.activeTab : null;
+    const overlay = NAV_PLAIN_OVERLAYS.has(s.overlay) || (NAV_EVENT_OVERLAYS.has(s.overlay) && typeof s.eventId === "string" && s.eventId) ? s.overlay : null;
+    return tab || overlay ? { tab, overlay, eventId: overlay && NAV_EVENT_OVERLAYS.has(overlay) ? s.eventId : null } : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const { needRefresh, refreshNow } = useSWUpdate();
   // Sets the real, trustworthy height — but not from window.screen.height
@@ -10972,7 +10996,8 @@ export default function App() {
   const isDesktop = useIsDesktop();
   // Desktop roster (2026-12-16): the scanner docks beside the roster.
   const [deskScan, setDeskScan] = useState(false);
-  const [activeTab, setActiveTab] = useState("dashboard"); // dashboard | events | analytics | roster | settings
+  const [savedNav] = useState(readSavedNav);
+  const [activeTab, setActiveTab] = useState(() => savedNav?.tab || "dashboard"); // dashboard | events | analytics | roster | settings
   // Daylight mode: light, high-contrast palette for check-in outdoors.
   // Remembered on this device. applyPalette runs during render, before any
   // child screen reads T.
@@ -11009,6 +11034,31 @@ export default function App() {
   // Passing the uid always: organizer events (hostOwnerId == uid) are merged
   // in with field events. A field-only account simply matches none.
   const { events: allMyEvents, eventsLoading: allMyEventsLoading } = useOwnerEvents(myFieldIds, user?.uid);
+  // Put the saved screen back once (see readSavedNav). An event that's gone
+  // just leaves the tab showing.
+  const navRestoreRef = useRef(savedNav?.overlay ? savedNav : null);
+  useEffect(() => {
+    const s = navRestoreRef.current;
+    if (!s || !user?.uid) return;
+    if (s.eventId && allMyEventsLoading) return;
+    navRestoreRef.current = null;
+    if (!s.eventId) { setOverlay(s.overlay); return; }
+    const ev = allMyEvents.find((e) => e.id === s.eventId);
+    if (!ev) return;
+    if (s.overlay === "roster" || s.overlay === "checkIn" || s.overlay === "packCheck") setRosterEvent(ev);
+    else if (s.overlay === "eventStaff") { setStaffBack(null); setStaffEvent(ev); }
+    else setEditingEvent(ev);
+    setOverlay(s.overlay);
+  }, [user?.uid, allMyEventsLoading, allMyEvents]);
+  useEffect(() => {
+    if (navRestoreRef.current) return; // don't overwrite it before it's put back
+    const eventId = ["roster", "checkIn", "packCheck"].includes(overlay) ? rosterEvent?.id
+      : overlay === "eventStaff" ? staffEvent?.id
+      : overlay === "eventOverview" || overlay === "eventAnalytics" ? editingEvent?.id : null;
+    try {
+      sessionStorage.setItem(NAV_KEY, JSON.stringify({ at: Date.now(), activeTab, overlay, eventId: eventId || null }));
+    } catch { /* storage off: a reload starts on the Dashboard */ }
+  }, [activeTab, overlay, rosterEvent?.id, staffEvent?.id, editingEvent?.id]);
   const { createEvent, createMajorEvent, updateEvent, deleteEvent, restoreEvent, duplicateEvent, newEventId } = useOwnerEventActions();
   const { activity, activityLoading } = useRecentActivity(myFieldIds, user?.uid);
   const { banned, bannedLoading } = useBannedPlayers(rosterEvent?.fieldId);
