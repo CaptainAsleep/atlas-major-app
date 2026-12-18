@@ -3,7 +3,7 @@ import {
   Shield, LogOut, ChevronLeft, ChevronRight, Search, Plus, Trash2, Check, Ban,
   ArrowRight, Calendar, MapPin, Copy, FileSignature, Image as ImageIcon, TrendingUp,
   Settings, Users, LayoutDashboard, Pencil, QrCode, X, RotateCcw, ExternalLink, PartyPopper, Ticket, Share2,
-  Home, Menu, ScanLine, Sun, Moon, MoreHorizontal, BarChart3, ChevronUp, ChevronDown,} from "lucide-react";
+  Home, Menu, ScanLine, Sun, Moon, MoreHorizontal, BarChart3, ChevronUp, ChevronDown, Mail, Upload,} from "lucide-react";
 import QRCode from "qrcode";
 import { useOwnerAuth } from "./hooks/useOwnerAuth";
 import { CURRENT_TERMS_VERSION, TERMS_OF_USE, PRIVACY_POLICY, EULA, ORGANIZER_TERMS_VERSION, ORGANIZER_TERMS_OF_USE, ORGANIZER_PRIVACY_POLICY, ORGANIZER_EULA, STAFF_AGREEMENT_VERSION, staffAgreementText } from "./legalText";
@@ -1191,8 +1191,25 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
   const isToday = daysOut !== null && daysOut <= 0;
   const cap = next && typeof next.maxCapacity === "number" ? next.maxCapacity : null;
   const headerName = profile?.organizerName || (myFields.length === 1 ? myFields[0].name : profile?.name) || "Owner";
+  const [orderIssues, setOrderIssues] = useState([]);
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !isOrganizer) return undefined;
+    return onSnapshot(
+      query(collection(db, "orderEmailIssues"), where("hostOwnerId", "==", uid), where("dismissed", "==", false)),
+      (s) => setOrderIssues(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (err) => console.error("orderEmailIssues:", err)
+    );
+  }, [isOrganizer]);
 
   const attention = [];
+  // Orders PDFs that couldn't be attached to a player's email (2026-12-18).
+  orderIssues.slice(0, 5).forEach((x) => attention.push({
+    key: `orders-${x.id}`, tone: "alert", icon: Mail,
+    title: `Orders didn't attach for ${x.playerName || "a player"}`,
+    sub: `${x.eventTitle || "Event"} · ${(x.files || []).join(", ")}. Send them yourself, then tap to mark done.`,
+    onClick: () => { if (window.confirm("Mark this as handled?")) updateDoc(doc(db, "orderEmailIssues", x.id), { dismissed: true, dismissedAt: serverTimestamp() }).catch((e) => console.error("dismiss order issue:", e)); },
+  }));
   if ((myFields.length > 0 || isOrganizer) && !profile?.payoutsEnabled) {
     attention.push({ key: "payouts", tone: "accent", icon: TrendingUp, title: "Set up payouts", sub: isOrganizer ? "You can't publish events until this is done, even free ones. Takes a few minutes." : "Players can't pay for bookings until this is done. Takes a few minutes.", onClick: onOpenPayouts });
   }
@@ -3595,7 +3612,7 @@ function TicketButtonCard({ ev }) {
   );
 }
 
-function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics, onOpenSchedule }) {
+function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics, onOpenSchedule, onOpenBookingEmail }) {
   // Local date, not UTC: in Michigan the UTC date rolls over at 7-8 PM, which
   // used to flip an event to "past" on the evening of its own day.
   const today = localDateStr();
@@ -3725,6 +3742,12 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
           <button onClick={() => onOpenSchedule(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
             <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Calendar size={15} color={T.ashDim} /> Schedule of Events</span>
             <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>{Array.isArray(ev.schedule) && ev.schedule.length ? `${ev.schedule.length} ${ev.schedule.length === 1 ? "item" : "items"}` : "Add one"} <ChevronRight size={14} color={T.ashFaint} /></span>
+          </button>
+        )}
+        {onOpenBookingEmail && ev.isMajor && !ev.deleted && !ev.canceled && (
+          <button onClick={() => onOpenBookingEmail(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Mail size={15} color={T.ashDim} /> Booking Email</span>
+            <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>{(() => { const n = Array.isArray(ev.bookingEmail?.docs) ? ev.bookingEmail.docs.length : 0; const m = !!ev.bookingEmail?.message; return n || m ? [m ? "Message" : null, n ? `${n} ${n === 1 ? "PDF" : "PDFs"}` : null].filter(Boolean).join(" · ") : "Message, orders PDFs"; })()} <ChevronRight size={14} color={T.ashFaint} /></span>
           </button>
         )}
         {ev.isMajor && ev.guestCheckout && !ev.deleted && !ev.canceled && <TicketButtonCard ev={ev} />}
@@ -5317,6 +5340,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
 
         <Eyebrow>Schedule of Events</Eyebrow>
         <ScheduleEditor value={scheduleRows} onChange={setScheduleRows} date={date} endDate={endDate} />
+        <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>Your message and PDFs for booking emails (like team orders) are set up from the event's overview, under Booking Email.</p>
         </>)}
 
         <MapsEditor
@@ -10070,6 +10094,142 @@ function discountLabel(d) {
 }
 const blankDiscountForm = () => ({ code: "", kind: "percent", amount: "", eventIds: [], startsOn: "", endsOn: "", maxUses: "", maxPerPlayer: "1" });
 
+// Booking email (2026-12-18, RealSim "military orders"; scope:
+// claude/atlas-major-booking-email-orders-scope.md). The organizer's message
+// for every confirmation email, plus PDFs sent to everyone, to one team, or
+// to one role. Files are private (hostEventDocs/{uid}/{eventId}/…); Cloud
+// Functions attach the right ones per player. Only bookings made after a
+// file is added get it (nothing is re-sent), except people whose team
+// changes or who receive a moved ticket.
+const BOOKING_DOC_MAX = 10 * 1024 * 1024;
+const BOOKING_MSG_MAX = 2000;
+function bookingDocScopes(ev) {
+  const groups = Array.isArray(ev.selectionGroups) ? ev.selectionGroups : [];
+  const out = [{ value: "all", label: "Everyone" }];
+  for (const g of groups.filter((x) => x && x.kind === "team")) {
+    for (const ch of g.choices || []) out.push({ value: `${g.id}|${ch.id}`, label: `Team: ${ch.label}` });
+  }
+  for (const g of groups.filter((x) => x && x.kind === "role")) {
+    const tg = groups.find((x) => x.id === g.showIf?.groupId);
+    const team = tg?.choices?.find((x) => x.id === g.showIf?.choiceId);
+    for (const ch of g.choices || []) out.push({ value: `${g.id}|${ch.id}`, label: `Role: ${ch.label}${team ? ` (${team.label})` : ""}` });
+  }
+  return out;
+}
+const scopeValue = (s) => (s === "all" || !s ? "all" : `${s.groupId}|${s.choiceId}`);
+const scopeFromValue = (v) => (v === "all" ? "all" : { groupId: v.split("|")[0], choiceId: v.split("|")[1] });
+const fmtMb = (n) => `${(n / (1024 * 1024)).toFixed(n < 1024 * 1024 ? 2 : 1)} MB`;
+
+function BookingEmailScreen({ ev, onBack, updateEvent }) {
+  const saved = ev.bookingEmail || {};
+  const [message, setMessage] = useState(saved.message || "");
+  const [docs, setDocs] = useState(() => (Array.isArray(saved.docs) ? saved.docs : []));
+  const [uploading, setUploading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const scopes = bookingDocScopes(ev);
+  const fileRef = useRef(null);
+  const uploadedHere = useRef([]);
+  const dirty = message.trim() !== (saved.message || "").trim() || JSON.stringify(docs) !== JSON.stringify(Array.isArray(saved.docs) ? saved.docs : []);
+
+  const onPick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.type !== "application/pdf" && !/\.pdf$/i.test(file.name)) { setError("Only PDF files can be attached."); return; }
+    if (file.size > BOOKING_DOC_MAX) { setError(`That file is ${fmtMb(file.size)}. The limit is 10 MB per PDF.`); return; }
+    setError("");
+    setUploading(true);
+    const id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const path = `hostEventDocs/${ev.hostOwnerId}/${ev.id}/${id}.pdf`;
+    try {
+      await uploadBytes(ref(storage, path), file, { contentType: "application/pdf" });
+      uploadedHere.current.push(path);
+      setDocs((prev) => [...prev, { id, path, filename: file.name.slice(0, 80), size: file.size, scope: "all", updatedAt: new Date().toISOString() }]);
+    } catch (err) {
+      console.error("upload booking doc:", err);
+      setError("Couldn't upload that file. Try again.");
+    } finally {
+      setUploading(false);
+    }
+  };
+  const save = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const clean = docs.map((d) => ({ id: d.id, path: d.path, filename: String(d.filename || "").trim().slice(0, 80) || "Orders.pdf", size: d.size, scope: d.scope, updatedAt: d.updatedAt || null }));
+      await updateEvent(ev.id, { bookingEmail: { message: message.trim().slice(0, BOOKING_MSG_MAX), docs: clean } });
+      // Files removed from the list: delete them (best effort).
+      const keep = new Set(clean.map((d) => d.path));
+      for (const d of Array.isArray(saved.docs) ? saved.docs : []) if (!keep.has(d.path)) deleteObject(ref(storage, d.path)).catch(() => {});
+      uploadedHere.current = [];
+      onBack();
+    } catch (err) {
+      console.error("save booking email:", err);
+      setError("Couldn't save. Try again.");
+      setBusy(false);
+    }
+  };
+  const back = () => {
+    if (dirty && !window.confirm("Leave without saving the booking email?")) return;
+    // Uploaded on this screen but never saved: remove them.
+    for (const p of uploadedHere.current) deleteObject(ref(storage, p)).catch(() => {});
+    onBack();
+  };
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash, boxSizing: "border-box", minWidth: 0, maxWidth: "100%" };
+  const small = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
+  return (
+    <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
+      <StaffHeader title="Booking Email" sub={ev.title} onBack={back} />
+      <div className="px-6 pt-4">
+        <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>
+          Added to every booking confirmation for this event, under Atlas's ticket details. Only players who book after you save get it; Atlas doesn't re-send to people already booked, except a player whose team changes or who gets a moved ticket.
+        </p>
+
+        <Eyebrow>Message to players</Eyebrow>
+        <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, BOOKING_MSG_MAX))} rows={5} placeholder="e.g. Report to the TOC by 0800 Friday. Bring 1 case of water per ticket."
+          className="w-full px-3 py-2.5 text-[14px] outline-none mb-1" style={{ ...inputStyle, resize: "vertical", display: "block" }} />
+        <p className="text-[10px] mb-5 text-right" style={small}>{message.length}/{BOOKING_MSG_MAX}</p>
+
+        <Eyebrow>PDF attachments</Eyebrow>
+        <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>
+          Each PDF goes to everyone, to one team, or to one role (for example a team's military orders). A player gets the everyone files plus their own team's and role's. Up to 10 MB each. Files are private: players only get them by email.
+        </p>
+        {docs.map((d, i) => (
+          <div key={d.id} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <div className="flex gap-2 mb-2 items-center">
+              <input value={d.filename} onChange={(e) => setDocs((prev) => prev.map((x, j) => (j === i ? { ...x, filename: e.target.value.slice(0, 80) } : x)))}
+                className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} aria-label="File name players see" />
+              <button onClick={() => setDocs((prev) => prev.filter((_, j) => j !== i))} aria-label="Remove file" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                <Trash2 size={14} color={T.alert} />
+              </button>
+            </div>
+            <div className="flex gap-2 items-center">
+              <label className="flex-1 min-w-0">
+                <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Goes to</span>
+                <select value={scopeValue(d.scope)} onChange={(e) => setDocs((prev) => prev.map((x, j) => (j === i ? { ...x, scope: scopeFromValue(e.target.value) } : x)))}
+                  className="w-full px-2 py-2 text-[13px] outline-none" style={{ ...inputStyle, colorScheme: T.scheme }}>
+                  {scopes.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                  {!scopes.some((s) => s.value === scopeValue(d.scope)) && <option value={scopeValue(d.scope)}>A team or role that no longer exists</option>}
+                </select>
+              </label>
+              <span className="text-[11px] pt-3" style={{ ...mono, color: T.ashFaint }}>{fmtMb(d.size || 0)}</span>
+            </div>
+          </div>
+        ))}
+        <input ref={fileRef} type="file" accept="application/pdf,.pdf" onChange={onPick} style={{ display: "none" }} />
+        <button onClick={() => fileRef.current?.click()} disabled={uploading} className="flex items-center gap-1.5 text-[12px] font-semibold mb-5 transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36, opacity: uploading ? 0.6 : 1 }}>
+          <Upload size={14} /> {uploading ? "Uploading…" : "Add PDF"}
+        </button>
+        {scopes.length === 1 && <p className="text-[11px] mb-4" style={{ ...body, color: T.ashFaint }}>Add teams and roles in the event editor to send files to one team or role.</p>}
+
+        {error && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+        <PrimaryButton onClick={save} disabled={busy || uploading || !dirty}>{busy ? "Saving…" : "Save Booking Email"}</PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
 // Schedule of events on its own (2026-12-18): reached from the event
 // overview, so late changes don't mean walking through the whole editor.
 function EventScheduleScreen({ ev, onBack, updateEvent }) {
@@ -11008,7 +11168,7 @@ function StaffVerifyEmailScreen({ email, sent, onCheck, onResend, onLogout }) {
 const NAV_KEY = "atlas-major-nav-v1";
 const NAV_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const NAV_TABS = new Set(["dashboard", "events", "analytics", "roster", "settings"]);
-const NAV_EVENT_OVERLAYS = new Set(["roster", "checkIn", "packCheck", "eventOverview", "eventAnalytics", "eventStaff", "eventSchedule"]);
+const NAV_EVENT_OVERLAYS = new Set(["roster", "checkIn", "packCheck", "eventOverview", "eventAnalytics", "eventStaff", "eventSchedule", "bookingEmail"]);
 const NAV_PLAIN_OVERLAYS = new Set(["discounts", "staffManage", "payouts", "billing", "yearInReview"]);
 function readSavedNav() {
   try {
@@ -11215,7 +11375,7 @@ export default function App() {
     if (navRestoreRef.current) return; // don't overwrite it before it's put back
     const eventId = ["roster", "checkIn", "packCheck"].includes(overlay) ? rosterEvent?.id
       : overlay === "eventStaff" ? staffEvent?.id
-      : overlay === "eventOverview" || overlay === "eventAnalytics" || overlay === "eventSchedule" ? editingEvent?.id : null;
+      : overlay === "eventOverview" || overlay === "eventAnalytics" || overlay === "eventSchedule" || overlay === "bookingEmail" ? editingEvent?.id : null;
     try {
       sessionStorage.setItem(NAV_KEY, JSON.stringify({ at: Date.now(), activeTab, overlay, eventId: eventId || null }));
     } catch { /* storage off: a reload starts on the Dashboard */ }
@@ -11569,8 +11729,12 @@ export default function App() {
         onOpenStaff={liveEvent.hostOwnerId === user?.uid ? openEventStaff : undefined}
         onOpenAnalytics={() => setOverlay("eventAnalytics")}
         onOpenSchedule={liveEvent.hostOwnerId === user?.uid ? () => setOverlay("eventSchedule") : undefined}
+        onOpenBookingEmail={liveEvent.hostOwnerId === user?.uid ? () => setOverlay("bookingEmail") : undefined}
       />
     );
+  } else if (overlay === "bookingEmail" && editingEvent?.isMajor && editingEvent.hostOwnerId === user?.uid) {
+    const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
+    content = <BookingEmailScreen key={liveEvent.id} ev={liveEvent} updateEvent={updateEvent} onBack={() => setOverlay("eventOverview")} />;
   } else if (overlay === "eventSchedule" && editingEvent?.isMajor) {
     const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
     content = <EventScheduleScreen key={liveEvent.id} ev={liveEvent} updateEvent={updateEvent} onBack={() => setOverlay("eventOverview")} />;
