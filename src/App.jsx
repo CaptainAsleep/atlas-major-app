@@ -620,6 +620,108 @@ function LinksForm({ value, onChange }) {
   );
 }
 
+// Schedule of events (2026-12-18, Michael; Event Briefing scope part 2).
+// ev.schedule = [{ id, day: "YYYY-MM-DD", time: "HH:MM", endTime?, title, note? }],
+// sorted by day then time, plus ev.scheduleUpdatedAt when it changes after
+// the first save. Players see it on the event page and from the Home event
+// card (with Now / Next on event day). Times are the venue's local time.
+// MIRROR: atlas-players-app/src/lib/schedule.js reads this shape.
+const SCHEDULE_MAX = 60;
+const SCHED_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+// The event's days, first to last (at most 14).
+function eventDays(date, endDate) {
+  const re = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const a = re.exec(date || "");
+  if (!a) return [];
+  const start = new Date(Date.UTC(+a[1], +a[2] - 1, +a[3]));
+  const b = re.exec(endDate || "");
+  const end = b ? new Date(Date.UTC(+b[1], +b[2] - 1, +b[3])) : start;
+  const out = [];
+  for (let d = start; d <= end && out.length < 14; d = new Date(d.getTime() + 86400000)) out.push(d.toISOString().slice(0, 10));
+  return out;
+}
+const scheduleDayLabel = (ymd) => {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+};
+const newScheduleId = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+function scheduleToForm(schedule) {
+  return (Array.isArray(schedule) ? schedule : []).map((it) => ({
+    id: it?.id || newScheduleId(), day: it?.day || "", time: it?.time || "", endTime: it?.endTime || "", title: it?.title || "", note: it?.note || "",
+  }));
+}
+// -> { schedule } (sorted, [] when empty) or { error }. Empty rows are dropped.
+function scheduleFromForm(rows, { date, endDate }) {
+  const days = eventDays(date, endDate);
+  const out = [];
+  for (const r of rows || []) {
+    const title = String(r.title || "").trim().slice(0, 80);
+    const note = String(r.note || "").trim().slice(0, 400);
+    if (!title && !r.time && !note) continue;
+    if (!title) return { error: "Each schedule item needs a title, like \"Safety brief\"." };
+    if (!SCHED_TIME_RE.test(r.time || "")) return { error: `Add a start time for "${title}".` };
+    if (r.endTime && !SCHED_TIME_RE.test(r.endTime)) return { error: `"${title}" has an end time that isn't valid.` };
+    const day = days.length === 1 ? days[0] : r.day;
+    if (!days.includes(day)) return { error: days.length ? `Pick a day for "${title}" within the event's dates.` : "Set the event's date before adding a schedule." };
+    out.push({ id: r.id || newScheduleId(), day, time: r.time, ...(r.endTime ? { endTime: r.endTime } : {}), title, ...(note ? { note } : {}) });
+  }
+  if (out.length > SCHEDULE_MAX) return { error: `A schedule can have up to ${SCHEDULE_MAX} items.` };
+  out.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
+  return { schedule: out };
+}
+function ScheduleEditor({ value, onChange, date, endDate }) {
+  const rows = value || [];
+  const days = eventDays(date, endDate);
+  const setRow = (i, patch) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash, colorScheme: T.scheme, boxSizing: "border-box", minWidth: 0, maxWidth: "100%" };
+  const small = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
+  const add = () => {
+    const last = rows[rows.length - 1];
+    onChange([...rows, { id: newScheduleId(), day: last?.day || days[0] || "", time: "", endTime: "", title: "", note: "" }]);
+  };
+  return (
+    <div className="mb-2">
+      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>What happens when, so players know where to be. Times are the venue's local time. Items are sorted by {days.length > 1 ? "day and " : ""}time when you save.</p>
+      {!days.length && <p className="text-[12px] mb-2" style={{ ...body, color: T.accent }}>Set the event's date first.</p>}
+      {rows.map((r, i) => (
+        <div key={r.id} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+          <div className="flex gap-2 mb-2">
+            <input value={r.title} onChange={(e) => setRow(i, { title: e.target.value.slice(0, 80) })} placeholder="Title, e.g. Safety brief"
+              className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
+            <button onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label="Remove item" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+              <Trash2 size={14} color={T.alert} />
+            </button>
+          </div>
+          <div className="flex gap-2 mb-2">
+            {days.length > 1 && (
+              <label className="flex-1 min-w-0">
+                <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Day</span>
+                <select value={r.day} onChange={(e) => setRow(i, { day: e.target.value })} className="w-full px-2 py-2 text-[13px] outline-none" style={inputStyle}>
+                  <option value="">Pick a day</option>
+                  {days.map((d) => <option key={d} value={d}>{scheduleDayLabel(d)}</option>)}
+                </select>
+              </label>
+            )}
+            <label className="flex-1 min-w-0">
+              <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Starts</span>
+              <input type="time" value={r.time} onChange={(e) => setRow(i, { time: e.target.value })} className="w-full px-2 py-2 text-[13px] outline-none" style={inputStyle} />
+            </label>
+            <label className="flex-1 min-w-0">
+              <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Ends (optional)</span>
+              <input type="time" value={r.endTime} onChange={(e) => setRow(i, { endTime: e.target.value })} className="w-full px-2 py-2 text-[13px] outline-none" style={inputStyle} />
+            </label>
+          </div>
+          <textarea value={r.note} onChange={(e) => setRow(i, { note: e.target.value.slice(0, 400) })} placeholder="Short description (optional), e.g. Meet at the flagpole with eye pro on" rows={2}
+            className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...inputStyle, resize: "none", display: "block" }} />
+        </div>
+      ))}
+      {rows.length < SCHEDULE_MAX && (
+        <button onClick={add} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add schedule item</button>
+      )}
+    </div>
+  );
+}
+
 function TextField({ label, value, onChange, placeholder, type = "text", rows, showCount }) {
   const Tag = rows ? "textarea" : "input";
   // Native date/time widgets render their internal segments (day/month/
@@ -3493,7 +3595,7 @@ function TicketButtonCard({ ev }) {
   );
 }
 
-function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics }) {
+function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics, onOpenSchedule }) {
   // Local date, not UTC: in Michigan the UTC date rolls over at 7-8 PM, which
   // used to flip an event to "past" on the evening of its own day.
   const today = localDateStr();
@@ -3617,6 +3719,12 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
             <span className="text-[12px]" style={{ ...body, color: (ev.staffSummary?.declined || []).length > 0 ? T.alert : T.ashDim }}>
               {(ev.staffSummary?.assigned || 0) > 0 ? `${ev.staffSummary.assigned} working${(ev.staffSummary?.declined || []).length > 0 ? ` · ${ev.staffSummary.declined.length} can't make it` : ""}` : ev.staffNotNeeded ? "Running it yourself" : "Add your crew"}
             </span>
+          </button>
+        )}
+        {onOpenSchedule && ev.isMajor && !ev.deleted && !ev.canceled && (
+          <button onClick={() => onOpenSchedule(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Calendar size={15} color={T.ashDim} /> Schedule of Events</span>
+            <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>{Array.isArray(ev.schedule) && ev.schedule.length ? `${ev.schedule.length} ${ev.schedule.length === 1 ? "item" : "items"}` : "Add one"} <ChevronRight size={14} color={T.ashFaint} /></span>
           </button>
         )}
         {ev.isMajor && ev.guestCheckout && !ev.deleted && !ev.canceled && <TicketButtonCard ev={ev} />}
@@ -3987,6 +4095,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const updateChronoLimit = (i, key, value) => setChronoLimits(chronoLimits.map((ch, idx) => (idx === i ? { ...ch, [key]: value } : ch)));
   const removeChronoLimit = (i) => setChronoLimits(chronoLimits.filter((_, idx) => idx !== i));
   const [eventLinks, setEventLinks] = useState(() => linksToForm(existing?.links));
+  const [scheduleRows, setScheduleRows] = useState(() => scheduleToForm(existing?.schedule));
   // Registration questions (Form step). See RegistrationEditor.
   const [regForm, setRegForm] = useState(() => registrationToForm(existing?.registration));
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl || null);
@@ -4124,6 +4233,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       rulesText !== (existing?.rules || []).join("\n") ||
       JSON.stringify(chronoLimits) !== JSON.stringify(toChronoRows(existing?.chrono)) ||
       JSON.stringify(eventLinks) !== JSON.stringify(linksToForm(existing?.links)) ||
+      JSON.stringify(scheduleRows) !== JSON.stringify(scheduleToForm(existing?.schedule)) ||
       JSON.stringify(registrationNormalized) !== JSON.stringify(normalizeRegistration(registrationToForm(existing?.registration), regCtx))
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
@@ -4269,6 +4379,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       // null = none set, so the player app falls back to the venue field's.
       chrono: cleanChronoRows(chronoLimits),
       links: linksFromForm(eventLinks).links || null,
+      ...(() => {
+        const s = scheduleFromForm(scheduleRows, { date, endDate }).schedule || [];
+        const changed = JSON.stringify(s) !== JSON.stringify(existing?.schedule || []);
+        return { schedule: s, ...(changed && existing ? { scheduleUpdatedAt: new Date() } : {}) };
+      })(),
       registration: registrationNormalized,
       guestCheckout: organizerVerified && guestCheckoutOn,
       guestButtonStyle,
@@ -4413,6 +4528,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     const linkCheck = venueMode ? linksFromForm(eventLinks) : {};
     if (linkCheck.error) {
       setError(linkCheck.error);
+      return;
+    }
+    const scheduleCheck = venueMode ? scheduleFromForm(scheduleRows, { date, endDate }) : {};
+    if (scheduleCheck.error) {
+      setError(scheduleCheck.error);
       return;
     }
     if (!title.trim() || (!draft && !date)) {
@@ -5194,6 +5314,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           Optional, for this event only (e.g. an event Discord channel or gear guide). Your organizer links from Settings show on every event automatically.
         </p>
         <LinksForm value={eventLinks} onChange={setEventLinks} />
+
+        <Eyebrow>Schedule of Events</Eyebrow>
+        <ScheduleEditor value={scheduleRows} onChange={setScheduleRows} date={date} endDate={endDate} />
         </>)}
 
         <MapsEditor
@@ -9947,6 +10070,42 @@ function discountLabel(d) {
 }
 const blankDiscountForm = () => ({ code: "", kind: "percent", amount: "", eventIds: [], startsOn: "", endsOn: "", maxUses: "", maxPerPlayer: "1" });
 
+// Schedule of events on its own (2026-12-18): reached from the event
+// overview, so late changes don't mean walking through the whole editor.
+function EventScheduleScreen({ ev, onBack, updateEvent }) {
+  const [rows, setRows] = useState(() => scheduleToForm(ev.schedule));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const dirty = JSON.stringify(rows) !== JSON.stringify(scheduleToForm(ev.schedule));
+  const save = async () => {
+    const r = scheduleFromForm(rows, { date: ev.date, endDate: ev.endDate });
+    if (r.error) { setError(r.error); return; }
+    setBusy(true);
+    setError("");
+    try {
+      const changed = JSON.stringify(r.schedule) !== JSON.stringify(ev.schedule || []);
+      if (changed) await updateEvent(ev.id, { schedule: r.schedule, scheduleUpdatedAt: new Date() });
+      onBack();
+    } catch (err) {
+      console.error("save schedule:", err);
+      setError("Couldn't save the schedule. Try again.");
+      setBusy(false);
+    }
+  };
+  const back = () => { if (!dirty || window.confirm("Leave without saving the schedule?")) onBack(); };
+  return (
+    <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
+      <StaffHeader title="Schedule of Events" sub={ev.title} onBack={back} />
+      <div className="px-6 pt-4">
+        <ScheduleEditor value={rows} onChange={setRows} date={ev.date} endDate={ev.endDate} />
+        {error && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+        <PrimaryButton onClick={save} disabled={busy || !dirty}>{busy ? "Saving…" : "Save Schedule"}</PrimaryButton>
+        <p className="text-[11px] mt-2" style={{ ...body, color: T.ashFaint }}>Players see it on the event page and from their event card in the Atlas app, marked with when it was last updated.</p>
+      </div>
+    </div>
+  );
+}
+
 function DiscountCodesScreen({ uid, events, onBack }) {
   const [codes, setCodes] = useState(null);
   const [form, setForm] = useState(null); // null | { ...fields, editing: key|null }
@@ -10849,7 +11008,7 @@ function StaffVerifyEmailScreen({ email, sent, onCheck, onResend, onLogout }) {
 const NAV_KEY = "atlas-major-nav-v1";
 const NAV_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const NAV_TABS = new Set(["dashboard", "events", "analytics", "roster", "settings"]);
-const NAV_EVENT_OVERLAYS = new Set(["roster", "checkIn", "packCheck", "eventOverview", "eventAnalytics", "eventStaff"]);
+const NAV_EVENT_OVERLAYS = new Set(["roster", "checkIn", "packCheck", "eventOverview", "eventAnalytics", "eventStaff", "eventSchedule"]);
 const NAV_PLAIN_OVERLAYS = new Set(["discounts", "staffManage", "payouts", "billing", "yearInReview"]);
 function readSavedNav() {
   try {
@@ -11056,7 +11215,7 @@ export default function App() {
     if (navRestoreRef.current) return; // don't overwrite it before it's put back
     const eventId = ["roster", "checkIn", "packCheck"].includes(overlay) ? rosterEvent?.id
       : overlay === "eventStaff" ? staffEvent?.id
-      : overlay === "eventOverview" || overlay === "eventAnalytics" ? editingEvent?.id : null;
+      : overlay === "eventOverview" || overlay === "eventAnalytics" || overlay === "eventSchedule" ? editingEvent?.id : null;
     try {
       sessionStorage.setItem(NAV_KEY, JSON.stringify({ at: Date.now(), activeTab, overlay, eventId: eventId || null }));
     } catch { /* storage off: a reload starts on the Dashboard */ }
@@ -11409,8 +11568,12 @@ export default function App() {
         allMyEvents={allMyEvents}
         onOpenStaff={liveEvent.hostOwnerId === user?.uid ? openEventStaff : undefined}
         onOpenAnalytics={() => setOverlay("eventAnalytics")}
+        onOpenSchedule={liveEvent.hostOwnerId === user?.uid ? () => setOverlay("eventSchedule") : undefined}
       />
     );
+  } else if (overlay === "eventSchedule" && editingEvent?.isMajor) {
+    const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
+    content = <EventScheduleScreen key={liveEvent.id} ev={liveEvent} updateEvent={updateEvent} onBack={() => setOverlay("eventOverview")} />;
   } else if (overlay === "eventEdit" && (activeField || (editingEvent ? editingEvent.isMajor : newEventVenue))) {
     const venueMode = editingEvent ? !!editingEvent.isMajor : newEventVenue;
     content = (
