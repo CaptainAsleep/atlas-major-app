@@ -18,6 +18,7 @@ import { db, storage, functions, auth } from "./lib/firebase";
 import { FIELD_RULE_TYPES, MAX_ACTIVE_FIELD_PATCHES, describeRules, loadFieldCheckins, loadHolders, patchProgressRows, patchDocRef } from "./patchProgress";
 import { httpsCallable } from "firebase/functions";
 import AnalyticsSuite from "./AnalyticsSuite";
+import DeskSections from "./DeskSections";
 import { MAJOR_APP } from "./appMode";
 import { GUEST_BUTTON_STYLES, GUEST_BUTTON_DEFAULT_TEXT, GUEST_BUTTON_MAX, guestPageUrl, guestButtonHtml, cleanButtonText } from "./lib/guestButton";
 import { SELF_KEY, bookingTicketKeys, ticketPick, ticketSelections, ticketAddons, ticketCtx, missingForTicket, allQuestions, answerText, emergencyText, shownQuestions, requiredQuestionIds, EMERGENCY_KEY, PAIRUP_KEY } from "./lib/rosterAnswers";
@@ -683,6 +684,7 @@ function ScheduleEditor({ value, onChange, date, endDate }) {
     <div className="mb-2">
       <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>What happens when, so players know where to be. Times are the venue's local time. Items are sorted by {days.length > 1 ? "day and " : ""}time when you save.</p>
       {!days.length && <p className="text-[12px] mb-2" style={{ ...body, color: T.accent }}>Set the event's date first.</p>}
+      <div className="desk-tiles">
       {rows.map((r, i) => (
         <div key={r.id} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
           <div className="flex gap-2 mb-2">
@@ -715,6 +717,7 @@ function ScheduleEditor({ value, onChange, date, endDate }) {
             className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...inputStyle, resize: "none", display: "block" }} />
         </div>
       ))}
+      </div>
       {rows.length < SCHEDULE_MAX && (
         <button onClick={add} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add schedule item</button>
       )}
@@ -1244,7 +1247,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
 
   return (
     <div className="h-full overflow-y-auto" style={{ ...flatBg, paddingBottom: 120 }}>
-      <div className="px-5 pt-6 pb-2 flex items-center gap-3 lg:px-8 lg:pt-8 lg:pb-4 lg:max-w-[1280px] lg:mx-auto">
+      <div className="px-5 pt-6 pb-2 flex items-center gap-3 lg:px-8 lg:pt-8 lg:pb-4">
         <div className="flex-1 min-w-0">
           <div className="text-[10px] font-semibold uppercase leading-none" style={{ ...mono, color: T.accent, letterSpacing: "0.1em" }}>{APP_LABEL}</div>
           <div className="text-[28px] font-bold uppercase leading-none truncate mt-1.5" style={{ ...cond, color: T.ash }}>{headerName}</div>
@@ -1256,7 +1259,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
         )}
       </div>
 
-      <div className="px-4 lg:px-8 lg:grid lg:grid-cols-3 lg:gap-x-5 lg:gap-y-6 lg:grid-flow-row-dense lg:items-start lg:max-w-[1280px] lg:mx-auto">
+      <div className="px-4 lg:px-8 lg:grid lg:grid-cols-3 lg:gap-x-5 lg:gap-y-6 lg:grid-flow-row-dense lg:items-start">
         <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0 lg:col-span-2">
         {/* Next event */}
         {(myFields.length > 0 || isOrganizer) && (
@@ -1400,8 +1403,6 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
           </button>
         )}
 
-        </div>
-        <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0">
         {/* Recent activity */}
         {!activityLoading && activity.length > 0 && (
           <>
@@ -1447,7 +1448,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
                 <PrimaryButton onClick={onOpenClaim} tone="accent">Claim a field</PrimaryButton>
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2 lg:grid lg:grid-cols-3 lg:gap-3">
                 {myFields.map((f) => (
                   <button
                     key={f.id}
@@ -1661,7 +1662,7 @@ function ClaimFieldScreen({ onBack, allFields, allFieldsLoading, ownerId, ownerE
 
   return (
     <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
-      <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+      <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
         <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
           <ChevronLeft size={20} color={T.ash} />
         </button>
@@ -1825,6 +1826,7 @@ const PRESET_AMENITIES = ["Pro Shop", "Chrono Station", "HPA Refills", "Rentals 
 // a summary with real numbers, not straight into the edit form. Editing
 // lives one tap away via the pencil icon in the header.
 function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onOpenEvent, onCreateEvent }) {
+  const isDesktop = useIsDesktop();
   const [showDtbQr, setShowDtbQr] = useState(false);
   const [dtbQrUrl, setDtbQrUrl] = useState(null);
   const [shareState, setShareState] = useState(null);
@@ -1860,7 +1862,7 @@ function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onO
 
   return (
     <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
-      <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+      <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
         <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
           <ChevronLeft size={20} color={T.ash} />
         </button>
@@ -1876,6 +1878,7 @@ function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onO
       )}
 
       <div className="px-6 pt-4">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
         {(() => {
           const gaps = fieldCompletenessGaps(field);
           if (gaps.length === 0) return null;
@@ -1989,6 +1992,7 @@ function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onO
             )}
           </>
         )}
+        </DeskSections>
       </div>
     </div>
   );
@@ -2706,6 +2710,7 @@ function VouchersIssuedCard({ field }) {
 }
 
 function FieldManageScreen({ field, events = [], onBack, updateFieldProfile, onOpenEvents, profile }) {
+  const isDesktop = useIsDesktop();
   // Tabbed layout (2026-11 redesign): one group of settings at a time
   // instead of one very long page. All state stays in this component.
   const FIELD_SECTIONS = [["profile", "Profile"], ["rules", "Rules & gear"], ["rewards", "Rewards"], ["shipping", "Shipping"]];
@@ -3014,6 +3019,7 @@ function FieldManageScreen({ field, events = [], onBack, updateFieldProfile, onO
       </div>
 
       <div className="px-5 pt-5">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
         {section === "rewards" && (<>
           <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>Free-entry gifts, check-in patches and vouchers. These save as you go.</p>
           <FreeEntryGiftsCard field={field} profile={profile} />
@@ -3252,6 +3258,7 @@ function FieldManageScreen({ field, events = [], onBack, updateFieldProfile, onO
 
         {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
         {saved && !hasChanges && <p className="text-[13px] mb-2" style={{ ...body, color: T.good }}>Saved. It's live on the player app now.</p>}
+        </DeskSections>
       </div>
     </div>
     {(hasChanges || saving) && (
@@ -3687,6 +3694,7 @@ function PackResultsScreen({ ev, onBack }) {
               </div>
             )}
             {total > 0 && shown.length === 0 && <p className="text-[13px] px-1" style={{ ...body, color: T.ashFaint }}>Nobody here.</p>}
+            <div className="desk-tiles">
             {shown.map((p) => {
               const open = openId === p.id && !!p.rec;
               const at = p.rec?.at?.toDate ? p.rec.at.toDate().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "";
@@ -3719,6 +3727,7 @@ function PackResultsScreen({ ev, onBack }) {
                 </div>
               );
             })}
+            </div>
           </>
         )}
       </div>
@@ -3727,6 +3736,7 @@ function PackResultsScreen({ ev, onBack }) {
 }
 
 function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics, onOpenSchedule, onOpenBookingEmail, onOpenPackResults }) {
+  const isDesktop = useIsDesktop();
   // Local date, not UTC: in Michigan the UTC date rolls over at 7-8 PM, which
   // used to flip an event to "past" on the evening of its own day.
   const today = localDateStr();
@@ -3828,8 +3838,9 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
       </div>
 
       <div className="px-4">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS} minWidth={300} gap={20}>
         <VenueStatusCard ev={ev} onEdit={onEdit} />
-        <div className="grid grid-cols-3 gap-2 mt-1">
+        <div data-full className="grid grid-cols-3 gap-2 mt-1">
           <StatTile label="Booked" onClick={() => onOpenRoster(ev)} value={<>{ev.bookedCount || 0}{cap ? <span style={{ color: T.ashFaint, fontSize: 16 }}>/{cap}</span> : null}</>} />
           <StatTile label="Collected" value={aarBookingsLoading ? "…" : formatMoney(paidTakeCents(aarBookings))} />
           {eventNeedsWaivers(ev) ? (
@@ -4042,6 +4053,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
             )}
           </>
         )}
+        </DeskSections>
       </div>
     </div>
     {/* No bottom bar while a venue's suggestion waits on the organizer:
@@ -4830,6 +4842,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
 
       <div className="px-5 pt-4" style={{ maxWidth: "100%" }}>
         <div className="text-[32px] font-bold uppercase leading-none mb-5" style={{ ...cond, color: T.ash }}>{stepTitles[step]}</div>
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
 
         {EDIT_STEPS[step] === "Basics" && (<>
         <Eyebrow>Event Banner</Eyebrow>
@@ -5576,6 +5589,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         )}
         {publishNotice && <p className="text-[13px] mb-2" style={{ ...body, color: T.good }}>{publishNotice}</p>}
         {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
+        </DeskSections>
       </div>
     </div>
     {answersEmail && (
@@ -5647,9 +5661,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
           ))}
         </ol>
       </nav>
-      <div className="h-full flex-1 min-w-0 relative"><div className="h-full relative mx-auto" style={{ maxWidth: 760 }}>{editorView}</div></div>
+      <div className="h-full flex-1 min-w-0 relative">{editorView}</div>
       {EDIT_STEPS[step] === "Teams" && (
-        <aside aria-label="Player preview" className="h-full overflow-y-auto flex-shrink-0" style={{ width: 340, borderLeft: `1px solid ${T.line}`, padding: "28px 22px" }}>
+        <aside aria-label="Player preview" className="h-full overflow-y-auto flex-shrink-0" style={{ width: "clamp(220px, 22vw, 340px)", borderLeft: `1px solid ${T.line}`, padding: "28px 22px" }}>
           <div className="text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.12em", color: T.ashFaint }}>What players see</div>
           <TeamsRolesPreview tr={teamsRoles} />
           <div className="text-[12px] mt-3" style={{ ...body, color: T.ashFaint }}>Updates as you type, so you can check the picker before you publish.</div>
@@ -7573,7 +7587,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                   {filtered.length === 0 ? (
                     <p className="text-[12px] mb-5" style={{ ...body, color: T.ashFaint }}>No one matches.</p>
                   ) : (
-                    <div className="mb-5">
+                    <div className="mb-5 desk-tiles">
                       {filtered.map((b) => renderPersonRow(b.uid, signatures.find((s) => s.uid === b.uid)?.signedName || b.callsign, b.bookedAt, b.checkedIn, null, b.checkedIn ? null : () => handleRowCheckIn(b)))}
                     </div>
                   )}
@@ -7618,7 +7632,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
         ) : signatures.length === 0 ? (
           <p className="text-[12px] mb-5" style={{ ...body, color: T.ashFaint }}>No signatures yet.</p>
         ) : (
-          <div className="mb-5">
+          <div className="mb-5 desk-tiles">
             {/* "Parent not playing" acknowledgements are kept in the CSV, not as extra rows here. */}
             {signatures.filter((s) => !s.guardianAbsent).map((s, i) => renderPersonRow(s.uid || `sig-${i}`, s.signedName, s.signedAt, false, () => setSelectedSignature(s)))}
           </div>
@@ -8105,6 +8119,10 @@ function ManualCheckInModal({ event, bookings, signatures, onClose }) {
    At 1024px and wider the bottom nav becomes a left rail and the Ops Board
    becomes a grid. Phones and tablets keep the phone layout untouched. */
 const DESKTOP_QUERY = "(min-width: 1024px)";
+// Overlays that are one short message or choice: a full-width line of text
+// would be harder to read, so these stay in a centered column.
+const DESK_NARROW = new Set(["claim", "claimWelcome", "crewPrompt", "billing", "payouts", "venueRequest", "newEventChoice"]);
+const DESK_HEADS = [];
 function useIsDesktop() {
   const [is, setIs] = useState(() => typeof window !== "undefined" && window.matchMedia ? window.matchMedia(DESKTOP_QUERY).matches : false);
   useEffect(() => {
@@ -8591,7 +8609,7 @@ function RosterHubScreen({ events, eventsLoading, onOpenRoster, onOpenCheckIn })
             {live.length > 0 && (
               <>
                 <SectionHead title="Today" />
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2 desk-tiles">
                   {live.map((ev) => (
                     <div key={ev.id} style={{ ...card, border: `1px solid ${T.accent}`, padding: 12 }}>
                       <button onClick={() => onOpenRoster(ev)} className="w-full flex items-center gap-3 text-left">
@@ -8617,7 +8635,7 @@ function RosterHubScreen({ events, eventsLoading, onOpenRoster, onOpenCheckIn })
             {rest.length > 0 && (
               <>
                 <SectionHead title={live.length > 0 ? "Other events" : "Events"} />
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2 desk-tiles">
                   {rest.map((ev) => (
                     <button
                       key={ev.id}
@@ -9126,7 +9144,7 @@ function PayoutsScreen({ profile, onBack, checking }) {
   };
 
   const header = (
-    <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+    <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
       <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
         <ChevronLeft size={20} color={T.ash} />
       </button>
@@ -9356,6 +9374,7 @@ function OrganizerLogoSetting({ uid, logoUrl }) {
 }
 
 function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, showYearInReview = false, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
+  const isDesktop = useIsDesktop();
   // Organizer-only accounts have no field fee model to show.
   const showFieldFee = isFieldOwner || !isOrganizer;
   const [rolesSaving, setRolesSaving] = useState(false);
@@ -9539,6 +9558,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
       </div>
 
       <div className="px-6">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS} maxColumns={3}>
         <Eyebrow>Display</Eyebrow>
         <button
           onClick={onToggleDaylight}
@@ -9834,6 +9854,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
         )}
 
         <p className="text-[11px] text-center" style={{ ...body, color: T.ashFaint }}>{isOrganizer && !showFieldFee ? "Atlas Event Organizer" : isOrganizer ? "Atlas Field Owner · Event Organizer" : "Atlas Field Owner"}</p>
+        </DeskSections>
       </div>
 
       {showLegal && (
@@ -10241,6 +10262,7 @@ const scopeFromValue = (v) => (v === "all" ? "all" : { groupId: v.split("|")[0],
 const fmtMb = (n) => `${(n / (1024 * 1024)).toFixed(n < 1024 * 1024 ? 2 : 1)} MB`;
 
 function BookingEmailScreen({ ev, onBack, updateEvent }) {
+  const isDesktop = useIsDesktop();
   const saved = ev.bookingEmail || {};
   const [message, setMessage] = useState(saved.message || "");
   const [docs, setDocs] = useState(() => (Array.isArray(saved.docs) ? saved.docs : []));
@@ -10302,7 +10324,8 @@ function BookingEmailScreen({ ev, onBack, updateEvent }) {
     <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
       <StaffHeader title="Booking Email" sub={ev.title} onBack={back} />
       <div className="px-6 pt-4">
-        <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
+        <p data-full className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>
           Added to every booking confirmation for this event, under Atlas's ticket details. Only players who book after you save get it; Atlas doesn't re-send to people already booked, except a player whose team changes or who gets a moved ticket.
         </p>
 
@@ -10345,6 +10368,7 @@ function BookingEmailScreen({ ev, onBack, updateEvent }) {
 
         {error && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
         <PrimaryButton onClick={save} disabled={busy || uploading || !dirty}>{busy ? "Saving…" : "Save Booking Email"}</PrimaryButton>
+        </DeskSections>
       </div>
     </div>
   );
@@ -10503,6 +10527,8 @@ function DiscountCodesScreen({ uid, events, onBack }) {
         {notice && <p className="text-[13px] mb-3" style={{ ...body, color: T.good }}>{notice}</p>}
         {error && !form && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
 
+        <div className="desk-side">
+        <div>
         {form ? (
           <div className="p-4 mb-4" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
             <div className="text-[15px] font-semibold mb-3" style={{ ...body, color: T.ash }}>{form.editing ? `Edit ${form.code}` : "New code"}</div>
@@ -10569,11 +10595,13 @@ function DiscountCodesScreen({ uid, events, onBack }) {
           </button>
         )}
 
+        </div>
+        <div>
         {codes === null ? (
           <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>Loading…</p>
         ) : codes.length === 0 ? (
           !form && <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>No codes yet.</p>
-        ) : codes.map((d) => {
+        ) : <div className="desk-tiles">{codes.map((d) => {
           const [label, color] = status(d);
           return (
             <div key={d.key} className="p-4 mb-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd, opacity: d.paused ? 0.7 : 1 }}>
@@ -10606,7 +10634,9 @@ function DiscountCodesScreen({ uid, events, onBack }) {
               )}
             </div>
           );
-        })}
+        })}</div>}
+        </div>
+        </div>
       </div>
     </div>
   );
@@ -10614,7 +10644,7 @@ function DiscountCodesScreen({ uid, events, onBack }) {
 
 function StaffHeader({ title, sub, onBack }) {
   return (
-    <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+    <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
       <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
         <ChevronLeft size={20} color={T.ash} />
       </button>
@@ -10706,6 +10736,7 @@ function CrewScreen({ scopes, events, onBack, onOpenEventStaff }) {
             ) : (
               <>
                 {staff.length === 0 && invites.length === 0 && <p className="text-[12px] mb-4" style={{ ...body, color: T.ashFaint }}>No crew yet.</p>}
+                <div className="desk-tiles">
                 {staff.map((s) => (
                   <div key={s.id} className="mb-2 p-3" style={staffCard()}>
                     <div className="flex items-start justify-between gap-2">
@@ -10731,6 +10762,7 @@ function CrewScreen({ scopes, events, onBack, onOpenEventStaff }) {
                     </div>
                   </div>
                 ))}
+                </div>
                 {invites.length > 0 && <div className="mt-4"><Eyebrow>Pending invites</Eyebrow></div>}
                 {invites.map((inv) => (
                   <div key={inv.id} className="mb-2 p-3 flex items-center justify-between" style={staffCard()}>
@@ -10747,7 +10779,7 @@ function CrewScreen({ scopes, events, onBack, onOpenEventStaff }) {
                 ))}
               </>
             )}
-            <div className="mt-5">
+            <div className="mt-5 lg:max-w-[620px]">
               <Eyebrow>Add to crew</Eyebrow>
               {atCap ? (
                 <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>{STAFF_CAP} of {STAFF_CAP} on your crew. Remove someone to add another.</p>
@@ -10952,7 +10984,7 @@ function EventStaffScreen({ event, scope, prevEvent, canDismiss = true, onBack, 
             <p className="text-[13px]" style={{ ...body, color: T.ashDim }}>No one's on your crew yet.</p>
             {onOpenCrew && <button onClick={onOpenCrew} className="mt-2 text-[12px] font-semibold" style={{ ...body, color: T.accent }}>Add people to your crew</button>}
           </div>
-        ) : staff.map((m) => {
+        ) : <div className="desk-tiles">{staff.map((m) => {
           const a = assignments[m.id];
           const on = assignmentOn(a);
           const declined = !!a?.declined && a.removed !== true;
@@ -10981,7 +11013,7 @@ function EventStaffScreen({ event, scope, prevEvent, canDismiss = true, onBack, 
               )}
             </div>
           );
-        })}
+        })}</div>}
         {invites.length > 0 && (
           <p className="text-[11px] mt-2" style={{ ...body, color: T.ashFaint }}>{invites.length} invited {invites.length === 1 ? "person hasn't" : "people haven't"} signed in yet, so they can't be put on events.</p>
         )}
@@ -11166,7 +11198,7 @@ function PackCheckScreen({ event, onBack }) {
           <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>Players show up here once they're checked in.</p>
         ) : list.length === 0 ? (
           <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>No checked-in players match that.</p>
-        ) : list.map((b) => (
+        ) : <div className="desk-tiles">{list.map((b) => (
           <button key={b.uid || b.id} onClick={() => setOpen(b)} className="w-full mb-2 p-4 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.98]" style={{ ...staffCard(), minHeight: 60 }}>
             <div>
               <div className="text-[15px] font-semibold" style={{ ...body, color: T.ash }}>{b.callsign || "Player"}</div>
@@ -11174,7 +11206,7 @@ function PackCheckScreen({ event, onBack }) {
             </div>
             <ChevronRight size={18} color={T.ashFaint} />
           </button>
-        ))}
+        ))}</div>}
       </div>
       {open && <PackCheckParty event={event} booking={open} onClose={() => setOpen(null)} />}
     </div>
@@ -11973,7 +12005,7 @@ export default function App() {
         events={allMyEvents}
         eventsLoading={allMyEventsLoading}
         myFields={myFields}
-        ui={ANALYTICS_UI}
+        ui={{ ...ANALYTICS_UI, isDesktop }}
         initialEventId={editingEvent.id}
         onBack={() => setOverlay("eventOverview")}
       />
@@ -12059,7 +12091,7 @@ export default function App() {
           events={allMyEvents}
           eventsLoading={allMyEventsLoading}
           myFields={myFields}
-          ui={ANALYTICS_UI}
+          ui={{ ...ANALYTICS_UI, isDesktop }}
         />
       );
     } else if (activeTab === "roster") {
@@ -12122,13 +12154,15 @@ export default function App() {
 
   // Desktop Events (2026-12-16): the list on the left, the open event on the right.
   let desktopWide = (showNav && activeTab === "dashboard") || overlay === "eventEdit";
+  // Sign-in, terms and setup screens come before any of the real ones.
+  const gatesPassed = showNav || ["staffManage", "eventStaff", "field", "fieldEdit", "eventAnalytics", "eventOverview", "roster", "checkIn", "packCheck", "packResults", "bookingEmail", "eventSchedule", "discounts"].includes(overlay);
   if (isDesktop && activeTab === "events" && (showNav || overlay === "eventOverview")) {
     const paneOpen = overlay === "eventOverview";
     content = (
       <div className="h-full flex">
-        <div className="h-full flex-shrink-0 relative" style={{ width: 400, borderRight: `1px solid ${T.line}` }}>{eventsHubEl(paneOpen ? editingEvent?.id : null)}</div>
+        <div className="h-full flex-shrink-0 relative" style={{ width: "clamp(320px, 30%, 440px)", borderRight: `1px solid ${T.line}` }}>{eventsHubEl(paneOpen ? editingEvent?.id : null)}</div>
         <div className="h-full flex-1 min-w-0 relative">
-          {paneOpen ? <div className="h-full relative mx-auto" style={{ maxWidth: 880 }}>{content}</div> : (
+          {paneOpen ? <div className="h-full relative">{content}</div> : (
             <div className="h-full flex flex-col items-center justify-center text-center px-8" style={{ background: T.void }}>
               <Calendar size={28} color={T.ashFaint} />
               <div className="text-[20px] font-bold uppercase mt-3" style={{ ...cond, color: T.ash }}>Pick an event</div>
@@ -12150,7 +12184,7 @@ export default function App() {
     content = (
       <div className="h-full flex">
         <div className="h-full flex-1 min-w-0 relative">
-          <div className="h-full relative mx-auto" style={{ maxWidth: 900 }}>
+          <div className="h-full relative">
             <RosterScreen
               event={rosterEvent}
               onBack={closeOverlay}
@@ -12163,7 +12197,7 @@ export default function App() {
             />
           </div>
         </div>
-        <aside aria-label="Scanner" className="h-full flex-shrink-0 relative" style={{ width: 400, borderLeft: `1px solid ${T.line}`, background: T.panel }}>
+        <aside aria-label="Scanner" className="h-full flex-shrink-0 relative" style={{ width: "clamp(300px, 28%, 420px)", borderLeft: `1px solid ${T.line}`, background: T.panel }}>
           {scanning ? (
             <CheckInScreen key={rosterEvent.id} event={rosterEvent} onBack={stopScan} />
           ) : (
@@ -12198,8 +12232,9 @@ export default function App() {
       {isDesktop ? (
         <div className="flex-1 min-h-0 flex">
           <OwnerSideRail active={showNav ? activeTab : null} onNavigate={railNavigate} onScan={handleNavScan} profile={profile} />
-          <div className="flex-1 min-w-0 relative">
-            {desktopWide ? content : <div className="h-full relative mx-auto" style={{ maxWidth: 760 }}>{content}</div>}
+          <div className="flex-1 min-w-0 relative desk-content">
+            {/* Everything fills the window except short, single-message pages. */}
+            {desktopWide || !DESK_NARROW.has(overlay) && gatesPassed ? content : <div className="h-full relative mx-auto" style={{ maxWidth: 900 }}>{content}</div>}
             {needRefresh && <UpdateAvailableToast onRefresh={refreshNow} />}
           </div>
         </div>
@@ -12213,3 +12248,7 @@ export default function App() {
     </div>
   );
 }
+
+// What starts a new block in DeskSections (declared up top, filled here once
+// every component exists).
+DESK_HEADS.push(Eyebrow, SectionHead, MapsEditor, OwnerFeedbackSection);
