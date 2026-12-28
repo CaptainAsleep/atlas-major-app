@@ -9814,7 +9814,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
 
         <Eyebrow>Support</Eyebrow>
         <a
-          href="https://discord.gg/4FFyd2qAs"
+          href="https://discord.gg/P2TMvXkznr"
           target="_blank"
           rel="noreferrer"
           className="w-full mb-6 p-4 flex items-center justify-between"
