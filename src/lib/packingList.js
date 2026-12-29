@@ -113,6 +113,30 @@ export function packingProgress(list, ticks) {
   };
 }
 
+// Staff Pack List check (2026-12-18 rework): staff tap the REQUIRED items
+// they can see on the tarp (green). Missing = required minus green; a
+// person passes only when nothing required is missing. Optional items
+// aren't part of the check.
+export function packCheckOutcome(list, verifiedIds) {
+  const seen = new Set((Array.isArray(verifiedIds) ? verifiedIds : []).filter((id) => typeof id === "string"));
+  const req = packingItems(list).filter((i) => i.required).map((i) => i.id);
+  const verified = req.filter((id) => seen.has(id));
+  const missing = req.filter((id) => !seen.has(id));
+  return { verified, missing, passed: missing.length === 0 };
+}
+
+// The green items to show for a saved check record. Records from before the
+// rework have no `verified`: passed = every required item, missing = the
+// required items not listed as missing.
+export function packCheckGreens(list, record) {
+  const req = packingItems(list).filter((i) => i.required).map((i) => i.id);
+  if (!record) return [];
+  if (Array.isArray(record.verified)) { const v = new Set(record.verified); return req.filter((id) => v.has(id)); }
+  if (record.status === "passed") return req;
+  if (record.status === "missing") { const m = new Set(record.missing || []); return req.filter((id) => !m.has(id)); }
+  return [];
+}
+
 // Attendee keys for a booking: "self" when the booker plays, then each child.
 export function packingAttendeeKeys(booking, dependentIds = []) {
   const keys = booking?.guardianPlaying === false ? [] : ["self"];

@@ -3,8 +3,7 @@ import {
   Shield, LogOut, ChevronLeft, ChevronRight, Search, Plus, Trash2, Check, Ban,
   ArrowRight, Calendar, MapPin, Copy, FileSignature, Image as ImageIcon, TrendingUp,
   Settings, Users, LayoutDashboard, Pencil, QrCode, X, RotateCcw, ExternalLink, PartyPopper, Ticket, Share2,
-  Home, Menu, ScanLine, Sun, Moon, MoreHorizontal,
-} from "lucide-react";
+  Home, Menu, ScanLine, Sun, Moon, MoreHorizontal, BarChart3, ChevronUp, ChevronDown, Mail, Upload,} from "lucide-react";
 import QRCode from "qrcode";
 import { useOwnerAuth } from "./hooks/useOwnerAuth";
 import { CURRENT_TERMS_VERSION, TERMS_OF_USE, PRIVACY_POLICY, EULA, ORGANIZER_TERMS_VERSION, ORGANIZER_TERMS_OF_USE, ORGANIZER_PRIVACY_POLICY, ORGANIZER_EULA, STAFF_AGREEMENT_VERSION, staffAgreementText } from "./legalText";
@@ -19,10 +18,11 @@ import { db, storage, functions, auth } from "./lib/firebase";
 import { FIELD_RULE_TYPES, MAX_ACTIVE_FIELD_PATCHES, describeRules, loadFieldCheckins, loadHolders, patchProgressRows, patchDocRef } from "./patchProgress";
 import { httpsCallable } from "firebase/functions";
 import AnalyticsSuite from "./AnalyticsSuite";
+import DeskSections from "./DeskSections";
 import { MAJOR_APP } from "./appMode";
 import { GUEST_BUTTON_STYLES, GUEST_BUTTON_DEFAULT_TEXT, GUEST_BUTTON_MAX, guestPageUrl, guestButtonHtml, cleanButtonText } from "./lib/guestButton";
 import { SELF_KEY, bookingTicketKeys, ticketPick, ticketSelections, ticketAddons, ticketCtx, missingForTicket, allQuestions, answerText, emergencyText, shownQuestions, requiredQuestionIds, EMERGENCY_KEY, PAIRUP_KEY } from "./lib/rosterAnswers";
-import { normalizePackingList, parsePackingText, packingCounts, packingSignature, newPackingId, PACKING_LIMITS, hasPackingList, packingProgress, packingAttendeeKeys } from "./lib/packingList";
+import { normalizePackingList, parsePackingText, packingCounts, packingSignature, newPackingId, PACKING_LIMITS, hasPackingList, packingProgress, packingAttendeeKeys, packingItems } from "./lib/packingList";
 import { collection, deleteDoc, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 
@@ -137,6 +137,14 @@ function reviewYear() {
 // newsworthy right after the holidays, through most of January. The
 // recap itself stays reachable year-round from Settings; this only gates
 // the nudge, never access to the screen.
+// Year in Review is only offered when the account has at least one live
+// (published, not deleted or canceled) event dated in the review year
+// (Michael, 2026-12-16). No events, no recap, no banner, no Settings row.
+function ownerHasYearInReview(events, year = reviewYear()) {
+  const y = String(year);
+  return (events || []).some((e) => !e.draft && !e.deleted && !e.canceled && (e.endDate || e.date || "").slice(0, 4) === y);
+}
+
 function isReviewWindow() {
   const now = new Date();
   const m = now.getMonth(); // 0-11
@@ -500,25 +508,53 @@ const LINK_FIELDS = [
 // [{ label, url }]. Events saved before then have a single links.other
 // { label, url }; it's read in as the first custom row and saved back as
 // custom, so `other` disappears on the next save.
+// Link order (2026-12-18, Michael): every link, fixed or custom, is one list
+// the organizer can reorder; saved as links.order, e.g.
+// ["website", "custom:0", "discord"] ("custom:N" = links.custom[N]). Players
+// see links in that order. Links saved before this have no order and show
+// in the old fixed order. MIRROR: atlas-players-app/src/lib/eventLinks.js.
 const MAX_CUSTOM_LINKS = 10;
+// Form value: { rows: [{ kind, label, url }] }, kind = a LINK_FIELDS key or
+// "custom". Filled links first (saved order), empty fixed slots last.
 function linksToForm(links) {
-  const v = {};
-  LINK_FIELDS.forEach((f) => { v[f.key] = links?.[f.key] || ""; });
-  const custom = Array.isArray(links?.custom) ? links.custom : [];
-  const legacy = links?.other?.url ? [links.other] : [];
-  v.custom = [...legacy, ...custom].map((l) => ({ label: l?.label || "", url: l?.url || "" }));
-  return v;
+  const fixedUrl = (k) => links?.[k] || "";
+  const custom = [...(links?.other?.url ? [links.other] : []), ...(Array.isArray(links?.custom) ? links.custom : [])]
+    .map((l) => ({ kind: "custom", label: l?.label || "", url: l?.url || "" }));
+  const legacyOffset = links?.other?.url ? 1 : 0;
+  const rows = [];
+  const usedFixed = new Set();
+  const usedCustom = new Set();
+  if (Array.isArray(links?.order)) {
+    for (const tok of links.order) {
+      if (typeof tok !== "string") continue;
+      const m = /^custom:(\d+)$/.exec(tok);
+      if (m) {
+        const i = Number(m[1]) + legacyOffset;
+        if (custom[i] && !usedCustom.has(i)) { usedCustom.add(i); rows.push(custom[i]); }
+      } else if (LINK_FIELDS.some((f) => f.key === tok) && fixedUrl(tok) && !usedFixed.has(tok)) {
+        usedFixed.add(tok);
+        rows.push({ kind: tok, label: "", url: fixedUrl(tok) });
+      }
+    }
+  }
+  LINK_FIELDS.forEach((f) => { if (fixedUrl(f.key) && !usedFixed.has(f.key)) { usedFixed.add(f.key); rows.push({ kind: f.key, label: "", url: fixedUrl(f.key) }); } });
+  custom.forEach((r, i) => { if (!usedCustom.has(i)) rows.push(r); });
+  LINK_FIELDS.forEach((f) => { if (!usedFixed.has(f.key)) rows.push({ kind: f.key, label: "", url: "" }); });
+  return { rows };
 }
 // -> { links } (null when empty) or { error }
 function linksFromForm(v) {
   const out = {};
-  for (const f of LINK_FIELDS) {
-    const url = normalizeWebUrl(v?.[f.key]);
-    if (url === null) return { error: `${f.label} link doesn't look like a valid web address.` };
-    if (url) out[f.key] = url;
-  }
   const custom = [];
-  for (const row of (v?.custom || [])) {
+  const order = [];
+  for (const row of (v?.rows || [])) {
+    const f = LINK_FIELDS.find((x) => x.key === row?.kind);
+    if (f) {
+      const url = normalizeWebUrl(row.url);
+      if (url === null) return { error: `${f.label} link doesn't look like a valid web address.` };
+      if (url && !out[f.key]) { out[f.key] = url; order.push(f.key); }
+      continue;
+    }
     const label = String(row?.label || "").trim().slice(0, 30);
     const url = normalizeWebUrl(row?.url);
     if (url === null) return { error: `${label || "A custom"} link doesn't look like a valid web address.` };
@@ -527,37 +563,163 @@ function linksFromForm(v) {
       continue;
     }
     if (!label) return { error: "Each custom link needs a label, like “Night Vision Rentals”." };
-    if (custom.length < MAX_CUSTOM_LINKS) custom.push({ label, url });
+    if (custom.length < MAX_CUSTOM_LINKS) { order.push(`custom:${custom.length}`); custom.push({ label, url }); }
   }
   if (custom.length) out.custom = custom;
+  if (order.length) out.order = order;
   return { links: Object.keys(out).length ? out : null };
 }
 function LinksForm({ value, onChange }) {
-  const set = (k, val) => onChange({ ...value, [k]: val });
-  const custom = value.custom || [];
-  const setRow = (i, patch) => set("custom", custom.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const rows = value.rows || [];
+  const setRows = (next) => onChange({ ...value, rows: next });
+  const setRow = (i, patch) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= rows.length) return;
+    const next = rows.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    setRows(next);
+  };
+  const customCount = rows.filter((r) => r.kind === "custom").length;
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash };
+  const iconBtn = (disabled) => ({ background: T.panelAlt, borderRadius: T.rPill, opacity: disabled ? 0.35 : 1 });
   return (
     <div className="mb-2">
-      {LINK_FIELDS.map((f) => (
-        <TextField key={f.key} label={f.label} value={value[f.key] || ""} onChange={(val) => set(f.key, val)} placeholder={f.placeholder} />
-      ))}
-      <label className="text-[10px] font-semibold uppercase block mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Other links</label>
-      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>Rentals, apparel, a gear guide. Each shows as its own button.</p>
-      {custom.map((r, i) => (
-        <div key={i} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>Players see your links in this order. Use the arrows to move one. Add rentals, apparel or a gear guide with + Add link; each shows as its own button.</p>
+      {rows.map((r, i) => {
+        const f = LINK_FIELDS.find((x) => x.key === r.kind);
+        return (
+          <div key={i} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <div className="flex items-center gap-2 mb-2">
+              {f ? (
+                <div className="flex-1 min-w-0 text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>{f.label}</div>
+              ) : (
+                <input value={r.label} onChange={(e) => setRow(i, { label: e.target.value.slice(0, 30) })} placeholder="Label, e.g. Night Vision Rentals"
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
+              )}
+              <button onClick={() => move(i, -1)} disabled={i === 0} aria-label="Move link up" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={iconBtn(i === 0)}>
+                <ChevronUp size={15} color={T.ash} />
+              </button>
+              <button onClick={() => move(i, 1)} disabled={i === rows.length - 1} aria-label="Move link down" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={iconBtn(i === rows.length - 1)}>
+                <ChevronDown size={15} color={T.ash} />
+              </button>
+              {!f && (
+                <button onClick={() => setRows(rows.filter((_, j) => j !== i))} aria-label="Remove link" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                  <Trash2 size={14} color={T.alert} />
+                </button>
+              )}
+            </div>
+            <input value={r.url} onChange={(e) => setRow(i, { url: e.target.value })} placeholder={f ? f.placeholder : "https://…"} inputMode="url" autoCapitalize="none"
+              className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
+          </div>
+        );
+      })}
+      {customCount < MAX_CUSTOM_LINKS && (
+        <button onClick={() => setRows([...rows, { kind: "custom", label: "", url: "" }])} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add link</button>
+      )}
+    </div>
+  );
+}
+
+// Schedule of events (2026-12-18, Michael; Event Briefing scope part 2).
+// ev.schedule = [{ id, day: "YYYY-MM-DD", time: "HH:MM", endTime?, title, note? }],
+// sorted by day then time, plus ev.scheduleUpdatedAt when it changes after
+// the first save. Players see it on the event page and from the Home event
+// card (with Now / Next on event day). Times are the venue's local time.
+// MIRROR: atlas-players-app/src/lib/schedule.js reads this shape.
+const SCHEDULE_MAX = 60;
+const SCHED_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+// The event's days, first to last (at most 14).
+function eventDays(date, endDate) {
+  const re = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const a = re.exec(date || "");
+  if (!a) return [];
+  const start = new Date(Date.UTC(+a[1], +a[2] - 1, +a[3]));
+  const b = re.exec(endDate || "");
+  const end = b ? new Date(Date.UTC(+b[1], +b[2] - 1, +b[3])) : start;
+  const out = [];
+  for (let d = start; d <= end && out.length < 14; d = new Date(d.getTime() + 86400000)) out.push(d.toISOString().slice(0, 10));
+  return out;
+}
+const scheduleDayLabel = (ymd) => {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+};
+const newScheduleId = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+function scheduleToForm(schedule) {
+  return (Array.isArray(schedule) ? schedule : []).map((it) => ({
+    id: it?.id || newScheduleId(), day: it?.day || "", time: it?.time || "", endTime: it?.endTime || "", title: it?.title || "", note: it?.note || "",
+  }));
+}
+// -> { schedule } (sorted, [] when empty) or { error }. Empty rows are dropped.
+function scheduleFromForm(rows, { date, endDate }) {
+  const days = eventDays(date, endDate);
+  const out = [];
+  for (const r of rows || []) {
+    const title = String(r.title || "").trim().slice(0, 80);
+    const note = String(r.note || "").trim().slice(0, 400);
+    if (!title && !r.time && !note) continue;
+    if (!title) return { error: "Each schedule item needs a title, like \"Safety brief\"." };
+    if (!SCHED_TIME_RE.test(r.time || "")) return { error: `Add a start time for "${title}".` };
+    if (r.endTime && !SCHED_TIME_RE.test(r.endTime)) return { error: `"${title}" has an end time that isn't valid.` };
+    const day = days.length === 1 ? days[0] : r.day;
+    if (!days.includes(day)) return { error: days.length ? `Pick a day for "${title}" within the event's dates.` : "Set the event's date before adding a schedule." };
+    out.push({ id: r.id || newScheduleId(), day, time: r.time, ...(r.endTime ? { endTime: r.endTime } : {}), title, ...(note ? { note } : {}) });
+  }
+  if (out.length > SCHEDULE_MAX) return { error: `A schedule can have up to ${SCHEDULE_MAX} items.` };
+  out.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
+  return { schedule: out };
+}
+function ScheduleEditor({ value, onChange, date, endDate }) {
+  const rows = value || [];
+  const days = eventDays(date, endDate);
+  const setRow = (i, patch) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash, colorScheme: T.scheme, boxSizing: "border-box", minWidth: 0, maxWidth: "100%" };
+  const small = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
+  const add = () => {
+    const last = rows[rows.length - 1];
+    onChange([...rows, { id: newScheduleId(), day: last?.day || days[0] || "", time: "", endTime: "", title: "", note: "" }]);
+  };
+  return (
+    <div className="mb-2">
+      <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>What happens when, so players know where to be. Times are the venue's local time. Items are sorted by {days.length > 1 ? "day and " : ""}time when you save.</p>
+      {!days.length && <p className="text-[12px] mb-2" style={{ ...body, color: T.accent }}>Set the event's date first.</p>}
+      <div className="desk-tiles">
+      {rows.map((r, i) => (
+        <div key={r.id} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
           <div className="flex gap-2 mb-2">
-            <input value={r.label} onChange={(e) => setRow(i, { label: e.target.value.slice(0, 30) })} placeholder="Label, e.g. Night Vision Rentals"
-              className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-            <button onClick={() => set("custom", custom.filter((_, j) => j !== i))} aria-label="Remove link" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+            <input value={r.title} onChange={(e) => setRow(i, { title: e.target.value.slice(0, 80) })} placeholder="Title, e.g. Safety brief"
+              className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} />
+            <button onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label="Remove item" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
               <Trash2 size={14} color={T.alert} />
             </button>
           </div>
-          <input value={r.url} onChange={(e) => setRow(i, { url: e.target.value })} placeholder="https://…" inputMode="url" autoCapitalize="none"
-            className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+          <div className="flex gap-2 mb-2">
+            {days.length > 1 && (
+              <label className="flex-1 min-w-0">
+                <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Day</span>
+                <select value={r.day} onChange={(e) => setRow(i, { day: e.target.value })} className="w-full px-2 py-2 text-[13px] outline-none" style={inputStyle}>
+                  <option value="">Pick a day</option>
+                  {days.map((d) => <option key={d} value={d}>{scheduleDayLabel(d)}</option>)}
+                </select>
+              </label>
+            )}
+            <label className="flex-1 min-w-0">
+              <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Starts</span>
+              <input type="time" value={r.time} onChange={(e) => setRow(i, { time: e.target.value })} className="w-full px-2 py-2 text-[13px] outline-none" style={inputStyle} />
+            </label>
+            <label className="flex-1 min-w-0">
+              <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Ends (optional)</span>
+              <input type="time" value={r.endTime} onChange={(e) => setRow(i, { endTime: e.target.value })} className="w-full px-2 py-2 text-[13px] outline-none" style={inputStyle} />
+            </label>
+          </div>
+          <textarea value={r.note} onChange={(e) => setRow(i, { note: e.target.value.slice(0, 400) })} placeholder="Short description (optional), e.g. Meet at the flagpole with eye pro on" rows={2}
+            className="w-full px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...inputStyle, resize: "none", display: "block" }} />
         </div>
       ))}
-      {custom.length < MAX_CUSTOM_LINKS && (
-        <button onClick={() => set("custom", [...custom, { label: "", url: "" }])} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add link</button>
+      </div>
+      {rows.length < SCHEDULE_MAX && (
+        <button onClick={add} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36 }}>+ Add schedule item</button>
       )}
     </div>
   );
@@ -1032,10 +1194,27 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
   const isToday = daysOut !== null && daysOut <= 0;
   const cap = next && typeof next.maxCapacity === "number" ? next.maxCapacity : null;
   const headerName = profile?.organizerName || (myFields.length === 1 ? myFields[0].name : profile?.name) || "Owner";
+  const [orderIssues, setOrderIssues] = useState([]);
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !isOrganizer) return undefined;
+    return onSnapshot(
+      query(collection(db, "orderEmailIssues"), where("hostOwnerId", "==", uid), where("dismissed", "==", false)),
+      (s) => setOrderIssues(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (err) => console.error("orderEmailIssues:", err)
+    );
+  }, [isOrganizer]);
 
   const attention = [];
+  // Orders PDFs that couldn't be attached to a player's email (2026-12-18).
+  orderIssues.slice(0, 5).forEach((x) => attention.push({
+    key: `orders-${x.id}`, tone: "alert", icon: Mail,
+    title: `Orders didn't attach for ${x.playerName || "a player"}`,
+    sub: `${x.eventTitle || "Event"} · ${(x.files || []).join(", ")}. Send them yourself, then tap to mark done.`,
+    onClick: () => { if (window.confirm("Mark this as handled?")) updateDoc(doc(db, "orderEmailIssues", x.id), { dismissed: true, dismissedAt: serverTimestamp() }).catch((e) => console.error("dismiss order issue:", e)); },
+  }));
   if ((myFields.length > 0 || isOrganizer) && !profile?.payoutsEnabled) {
-    attention.push({ key: "payouts", tone: "accent", icon: TrendingUp, title: "Set up payouts", sub: "Players can't pay for bookings until this is done. Takes a few minutes.", onClick: onOpenPayouts });
+    attention.push({ key: "payouts", tone: "accent", icon: TrendingUp, title: "Set up payouts", sub: isOrganizer ? "You can't publish events until this is done, even free ones. Takes a few minutes." : "Players can't pay for bookings until this is done. Takes a few minutes.", onClick: onOpenPayouts });
   }
   if (missingWaivers > 0) {
     attention.push({ key: "waivers", tone: "alert", icon: FileSignature, title: `${missingWaivers} ${missingWaivers === 1 ? "player hasn't" : "players haven't"} signed the waiver`, sub: `${next.title} · open the roster`, onClick: () => onOpenRoster(next) });
@@ -1048,7 +1227,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
       onClick: () => onOpenEvent(afterActionBanner.event),
     });
   }
-  if (isReviewWindow()) {
+  if (isReviewWindow() && ownerHasYearInReview(events)) {
     attention.push({ key: "yir", tone: "accent", icon: Calendar, title: `Your ${reviewYear()} Year in Review is ready`, sub: "See what this year looked like", onClick: onOpenYearInReview });
   }
   if (!pendingLoading) {
@@ -1068,7 +1247,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
 
   return (
     <div className="h-full overflow-y-auto" style={{ ...flatBg, paddingBottom: 120 }}>
-      <div className="px-5 pt-6 pb-2 flex items-center gap-3">
+      <div className="px-5 pt-6 pb-2 flex items-center gap-3 lg:px-8 lg:pt-8 lg:pb-4">
         <div className="flex-1 min-w-0">
           <div className="text-[10px] font-semibold uppercase leading-none" style={{ ...mono, color: T.accent, letterSpacing: "0.1em" }}>{APP_LABEL}</div>
           <div className="text-[28px] font-bold uppercase leading-none truncate mt-1.5" style={{ ...cond, color: T.ash }}>{headerName}</div>
@@ -1080,7 +1259,8 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
         )}
       </div>
 
-      <div className="px-4">
+      <div className="px-4 lg:px-8 lg:grid lg:grid-cols-3 lg:gap-x-5 lg:gap-y-6 lg:grid-flow-row-dense lg:items-start">
+        <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0 lg:col-span-2">
         {/* Next event */}
         {(myFields.length > 0 || isOrganizer) && (
           eventsLoading ? (
@@ -1144,12 +1324,14 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
             <div className="mt-3 p-6 flex flex-col items-center text-center" style={card}>
               <Calendar size={22} color={T.ashDim} className="mb-2" />
               <div className="text-[14px] font-semibold mb-1" style={{ ...body, color: T.ash }}>No upcoming events</div>
-              <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>Create one: add the date and price, and publish when you're ready.{isOrganizer && !profile?.payoutsEnabled ? " Set up payouts first if it's a paid event." : ""}</p>
+              <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>Create one: add the date and price, and publish when you're ready.{isOrganizer && !profile?.payoutsEnabled ? " Set up payouts first: every event needs them to publish." : ""}</p>
               <PrimaryButton onClick={onCreateEvent} tone="accent">Create an event</PrimaryButton>
             </div>
           )
         )}
 
+        </div>
+        <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0 lg:row-span-2">
         {/* Needs attention */}
         {attention.length > 0 && (
           <>
@@ -1183,6 +1365,8 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
           </>
         )}
 
+        </div>
+        <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0">
         {/* Coming up after the next one */}
         {upcoming.length > 1 && (
           <>
@@ -1204,6 +1388,8 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
           </>
         )}
 
+        </div>
+        <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0">
         {(myFields.length > 0 || isOrganizer) && (
           <button onClick={onOpenAnalytics} className="w-full mt-4 flex items-center gap-3 text-left transition-transform duration-100 active:scale-[0.98]" style={{ ...card, padding: "12px 14px", minHeight: 60 }}>
             <span className="flex items-center justify-center flex-shrink-0" style={{ width: 36, height: 36, borderRadius: 10, background: T.panelAlt }}>
@@ -1246,6 +1432,8 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
           </>
         )}
 
+        </div>
+        <div className="empty:hidden min-w-0 lg:[&>*:first-child]:!mt-0 lg:col-span-3">
         {/* Fields */}
         {showFieldsSection && (
           <>
@@ -1260,7 +1448,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
                 <PrimaryButton onClick={onOpenClaim} tone="accent">Claim a field</PrimaryButton>
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2 lg:grid lg:grid-cols-3 lg:gap-3">
                 {myFields.map((f) => (
                   <button
                     key={f.id}
@@ -1280,6 +1468,7 @@ function DashboardScreen({ profile, myFields, myFieldsLoading, pendingFields, pe
             )}
           </>
         )}
+        </div>
       </div>
 
       {selectedActivity && (
@@ -1473,7 +1662,7 @@ function ClaimFieldScreen({ onBack, allFields, allFieldsLoading, ownerId, ownerE
 
   return (
     <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
-      <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+      <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
         <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
           <ChevronLeft size={20} color={T.ash} />
         </button>
@@ -1637,6 +1826,7 @@ const PRESET_AMENITIES = ["Pro Shop", "Chrono Station", "HPA Refills", "Rentals 
 // a summary with real numbers, not straight into the edit form. Editing
 // lives one tap away via the pencil icon in the header.
 function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onOpenEvent, onCreateEvent }) {
+  const isDesktop = useIsDesktop();
   const [showDtbQr, setShowDtbQr] = useState(false);
   const [dtbQrUrl, setDtbQrUrl] = useState(null);
   const [shareState, setShareState] = useState(null);
@@ -1672,7 +1862,7 @@ function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onO
 
   return (
     <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
-      <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+      <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
         <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
           <ChevronLeft size={20} color={T.ash} />
         </button>
@@ -1688,6 +1878,7 @@ function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onO
       )}
 
       <div className="px-6 pt-4">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
         {(() => {
           const gaps = fieldCompletenessGaps(field);
           if (gaps.length === 0) return null;
@@ -1801,6 +1992,7 @@ function FieldOverviewScreen({ field, events, eventsLoading, onBack, onEdit, onO
             )}
           </>
         )}
+        </DeskSections>
       </div>
     </div>
   );
@@ -2518,6 +2710,7 @@ function VouchersIssuedCard({ field }) {
 }
 
 function FieldManageScreen({ field, events = [], onBack, updateFieldProfile, onOpenEvents, profile }) {
+  const isDesktop = useIsDesktop();
   // Tabbed layout (2026-11 redesign): one group of settings at a time
   // instead of one very long page. All state stays in this component.
   const FIELD_SECTIONS = [["profile", "Profile"], ["rules", "Rules & gear"], ["rewards", "Rewards"], ["shipping", "Shipping"]];
@@ -2826,6 +3019,7 @@ function FieldManageScreen({ field, events = [], onBack, updateFieldProfile, onO
       </div>
 
       <div className="px-5 pt-5">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
         {section === "rewards" && (<>
           <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>Free-entry gifts, check-in patches and vouchers. These save as you go.</p>
           <FreeEntryGiftsCard field={field} profile={profile} />
@@ -3064,6 +3258,7 @@ function FieldManageScreen({ field, events = [], onBack, updateFieldProfile, onO
 
         {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
         {saved && !hasChanges && <p className="text-[13px] mb-2" style={{ ...body, color: T.good }}>Saved. It's live on the player app now.</p>}
+        </DeskSections>
       </div>
     </div>
     {(hasChanges || saving) && (
@@ -3201,6 +3396,46 @@ function selectionCsvColumns(groups) {
     }
   });
   return cols;
+}
+
+// Desktop editor (2026-12-16): the team-then-role picker the way players
+// see it, from the editor's unsaved teams and roles. Display only.
+function TeamsRolesPreview({ tr }) {
+  const [pick, setPick] = useState(null);
+  const teams = (tr.teams || []).filter((t) => (t.label || "").trim());
+  const team = teams.find((t) => t.id === pick) || teams[0] || null;
+  const roles = (tr.roles || []).filter((r) => (r.label || "").trim() && (!team || String(r.spots?.[team.id] ?? "") !== "0"));
+  const money = (v) => { const n = parseFloat(String(v || "").replace(/[^0-9.]/g, "")); return n > 0 ? ` · +$${n % 1 ? n.toFixed(2) : n}` : ""; };
+  const chip = (on) => ({ ...body, borderRadius: 12, border: `1px solid ${on ? "#1554B8" : "#2A3B57"}`, background: on ? "#1554B8" : "transparent", color: "#FFFFFF" });
+  return (
+    <div className="mt-3 p-5" style={{ borderRadius: 24, background: "#0F1A2B", border: `1px solid ${T.line}` }}>
+      {teams.length === 0 && roles.length === 0 ? (
+        <div className="text-[13px]" style={{ ...body, color: "#9FB4D3" }}>Add a team or a role to see the picker.</div>
+      ) : (<>
+        {teams.length > 1 && (<>
+          <div className="text-[12px]" style={{ ...body, color: "#9FB4D3" }}>Pick your team</div>
+          <div className="flex flex-wrap gap-2 mt-2 mb-4">
+            {teams.map((t) => (
+              <button key={t.id} onClick={() => setPick(t.id)} className="flex-1 text-[13px] font-semibold py-2.5 px-2" style={chip(team?.id === t.id)}>{t.label}{money(t.price)}</button>
+            ))}
+          </div>
+        </>)}
+        {roles.length > 0 && (<>
+          <div className="text-[12px]" style={{ ...body, color: "#9FB4D3" }}>{team ? `Pick your role on ${team.label}` : "Pick your role"}</div>
+          <div className="flex flex-col gap-2 mt-2">
+            {roles.map((r) => {
+              const spots = team ? r.spots?.[team.id] : null;
+              return (
+                <div key={r.key} className="flex justify-between gap-2 text-[13px] py-2.5 px-3" style={{ ...body, borderRadius: 12, border: "1px solid #2A3B57", color: "#FFFFFF" }}>
+                  <span>{r.label}</span><span style={{ color: "#9FB4D3" }}>{spots ? `${spots} spots` : "Open"}{money(r.price)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </>)}
+      </>)}
+    </div>
+  );
 }
 
 function TeamsRolesEditor({ tr, setTr, lockedIds }) {
@@ -3384,7 +3619,124 @@ function TicketButtonCard({ ev }) {
   );
 }
 
-function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics }) {
+// Pack List results (2026-12-18, Michael): every checked-in person and how
+// their staff gear check went (Passed / Failed / Not checked), headed by
+// "N/N passed · %". Only checked-in people count, since check-in comes first
+// and the gear check happens later in the day. Per person, like the check
+// itself. Live: the organizer's own bookings and packing docs.
+function PackResultsScreen({ ev, onBack }) {
+  const { bookings, bookingsLoading } = useEventBookings(ev.id);
+  const attendeeDetails = useAttendeeDetails(ev.id, bookings);
+  const [packing, setPacking] = useState({});
+  const [packLoading, setPackLoading] = useState(true);
+  const [filter, setFilter] = useState("all"); // all | none | failed | passed
+  const [openId, setOpenId] = useState(null);
+  useEffect(() => onSnapshot(
+    collection(db, "events", ev.id, "packing"),
+    (snap) => { setPacking(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))); setPackLoading(false); },
+    (err) => { console.error("pack results read failed:", err); setPackLoading(false); }
+  ), [ev.id]);
+
+  const labelOf = Object.fromEntries(packingItems(ev.packingList).map((i) => [i.id, i.label]));
+  const people = [];
+  bookings.filter((b) => b.checkedIn).forEach((b) => {
+    const uid = b.uid || b.id;
+    const kids = attendeeDetails[uid] || [];
+    packingAttendeeKeys(b, kids.map((a) => a.dependentId || a.id)).forEach((key) => {
+      const kid = key === "self" ? null : kids.find((a) => (a.dependentId || a.id) === key);
+      const rec = packing[uid]?.staffCheck?.[key] || null;
+      people.push({
+        id: `${uid}:${key}`,
+        name: key === "self" ? (b.callsign || "Player") : (kid?.callsign || kid?.fullName || "Child"),
+        party: key === "self" ? "" : (b.callsign || ""),
+        status: !rec ? "none" : rec.status === "passed" ? "passed" : "failed",
+        rec,
+      });
+    });
+  });
+  const order = { failed: 0, none: 1, passed: 2 };
+  people.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+  const n = { passed: 0, failed: 0, none: 0 };
+  people.forEach((p) => { n[p.status] += 1; });
+  const total = people.length;
+  const pctPassed = total ? Math.round((n.passed / total) * 100) : 0;
+  const shown = filter === "all" ? people : people.filter((p) => p.status === filter);
+  const loading = bookingsLoading || packLoading;
+  const chip = (key, label) => (
+    <button key={key} onClick={() => setFilter(key)} className="px-3 text-[12px] font-semibold flex-shrink-0" style={{ ...body, minHeight: 36, borderRadius: T.rPill, background: filter === key ? T.ash : T.panel, color: filter === key ? T.onAsh : T.ash, border: `1px solid ${filter === key ? T.ash : T.line}` }}>
+      {label}
+    </button>
+  );
+  return (
+    <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
+      <StaffHeader title="Pack List checks" sub={ev.title} onBack={onBack} />
+      <div className="px-4 pt-4">
+        {loading ? (
+          <div className="text-[13px] py-6 text-center" style={{ ...body, color: T.ashFaint }}>Loading…</div>
+        ) : (
+          <>
+            <div className="p-4 mb-3" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+              <div className="text-[11px] font-semibold uppercase" style={{ ...mono, color: T.ashDim, letterSpacing: "0.08em" }}>Passed</div>
+              <div className="flex items-baseline gap-3 mt-1">
+                <div className="text-[34px] font-bold leading-none" style={{ ...cond, color: T.ash }}>{n.passed}<span style={{ color: T.ashFaint, fontSize: 22 }}>/{total}</span></div>
+                <div className="text-[20px] font-bold" style={{ ...cond, color: total && n.passed === total ? T.good : T.ashDim }}>{pctPassed}%</div>
+              </div>
+              <div className="text-[12px] mt-1.5" style={{ ...body, color: T.ashFaint }}>
+                {total === 0 ? "Nobody's checked in yet." : `Of ${total} checked-in ${total === 1 ? "person" : "people"} · ${n.failed} failed · ${n.none} not checked`}
+              </div>
+            </div>
+            {total > 0 && (
+              <div className="flex gap-2 mb-3 overflow-x-auto pb-1">
+                {chip("all", `All ${total}`)}
+                {chip("none", `Not checked ${n.none}`)}
+                {chip("failed", `Failed ${n.failed}`)}
+                {chip("passed", `Passed ${n.passed}`)}
+              </div>
+            )}
+            {total > 0 && shown.length === 0 && <p className="text-[13px] px-1" style={{ ...body, color: T.ashFaint }}>Nobody here.</p>}
+            <div className="desk-tiles">
+            {shown.map((p) => {
+              const open = openId === p.id && !!p.rec;
+              const at = p.rec?.at?.toDate ? p.rec.at.toDate().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "";
+              return (
+                <div key={p.id} className="mb-2" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${p.status === "failed" ? T.alert : T.line}` }}>
+                  <button onClick={() => setOpenId(open ? null : p.id)} className="w-full p-3 flex items-center justify-between gap-3 text-left">
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-semibold truncate" style={{ ...body, color: T.ash }}>{p.name}</div>
+                      {p.party && <div className="text-[11px] truncate" style={{ ...body, color: T.ashFaint }}>With {p.party}</div>}
+                    </div>
+                    {p.status === "passed" ? <Pill label="Passed" tone="good" />
+                      : p.status === "failed" ? <Pill label={`Failed · ${p.rec.missing?.length || 0} missing`} tone="alert" />
+                      : <Pill label="Not checked" />}
+                  </button>
+                  {open && (
+                    <div className="px-3 pb-3" style={{ borderTop: `1px solid ${T.line}` }}>
+                      {p.status === "failed" && (p.rec.missing || []).length > 0 && (
+                        <div className="pt-2">
+                          <div className="text-[10px] font-semibold uppercase mb-1" style={{ ...mono, color: T.alert, letterSpacing: "0.08em" }}>Missing</div>
+                          {(p.rec.missing || []).map((id) => (
+                            <div key={id} className="text-[13px]" style={{ ...body, color: T.ash }}>{labelOf[id] || "Removed item"}</div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="text-[11px] pt-2" style={{ ...body, color: T.ashFaint }}>
+                        Checked{p.rec.byName ? ` by ${p.rec.byName}` : ""}{at ? ` at ${at}` : ""}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, allMyEvents, onOpenStaff, onOpenAnalytics, onOpenSchedule, onOpenBookingEmail, onOpenPackResults }) {
+  const isDesktop = useIsDesktop();
   // Local date, not UTC: in Michigan the UTC date rolls over at 7-8 PM, which
   // used to flip an event to "past" on the evening of its own day.
   const today = localDateStr();
@@ -3486,8 +3838,9 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
       </div>
 
       <div className="px-4">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS} minWidth={300} gap={20}>
         <VenueStatusCard ev={ev} onEdit={onEdit} />
-        <div className="grid grid-cols-3 gap-2 mt-1">
+        <div data-full className="grid grid-cols-3 gap-2 mt-1">
           <StatTile label="Booked" onClick={() => onOpenRoster(ev)} value={<>{ev.bookedCount || 0}{cap ? <span style={{ color: T.ashFaint, fontSize: 16 }}>/{cap}</span> : null}</>} />
           <StatTile label="Collected" value={aarBookingsLoading ? "…" : formatMoney(paidTakeCents(aarBookings))} />
           {eventNeedsWaivers(ev) ? (
@@ -3502,12 +3855,30 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
             <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>Sales, views, check-ins <ChevronRight size={14} color={T.ashFaint} /></span>
           </button>
         )}
+        {onOpenPackResults && ev.isMajor && hasPackingList(ev) && !ev.draft && !ev.deleted && !ev.canceled && (
+          <button onClick={() => onOpenPackResults(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Check size={15} color={T.ashDim} /> Pack List checks</span>
+            <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>Passed, failed, not checked <ChevronRight size={14} color={T.ashFaint} /></span>
+          </button>
+        )}
         {onOpenStaff && !ev.deleted && !ev.canceled && (
           <button onClick={() => onOpenStaff(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
             <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Users size={15} color={T.ashDim} /> Crew</span>
             <span className="text-[12px]" style={{ ...body, color: (ev.staffSummary?.declined || []).length > 0 ? T.alert : T.ashDim }}>
               {(ev.staffSummary?.assigned || 0) > 0 ? `${ev.staffSummary.assigned} working${(ev.staffSummary?.declined || []).length > 0 ? ` · ${ev.staffSummary.declined.length} can't make it` : ""}` : ev.staffNotNeeded ? "Running it yourself" : "Add your crew"}
             </span>
+          </button>
+        )}
+        {onOpenSchedule && ev.isMajor && !ev.deleted && !ev.canceled && (
+          <button onClick={() => onOpenSchedule(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Calendar size={15} color={T.ashDim} /> Schedule of Events</span>
+            <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>{Array.isArray(ev.schedule) && ev.schedule.length ? `${ev.schedule.length} ${ev.schedule.length === 1 ? "item" : "items"}` : "Add one"} <ChevronRight size={14} color={T.ashFaint} /></span>
+          </button>
+        )}
+        {onOpenBookingEmail && ev.isMajor && !ev.deleted && !ev.canceled && (
+          <button onClick={() => onOpenBookingEmail(ev)} className="w-full mt-2 p-3 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.99]" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <span className="flex items-center gap-2 text-[13px] font-semibold" style={{ ...body, color: T.ash }}><Mail size={15} color={T.ashDim} /> Booking Email</span>
+            <span className="flex items-center gap-1 text-[12px]" style={{ ...body, color: T.ashDim }}>{(() => { const n = Array.isArray(ev.bookingEmail?.docs) ? ev.bookingEmail.docs.length : 0; const m = !!ev.bookingEmail?.message; return n || m ? [m ? "Message" : null, n ? `${n} ${n === 1 ? "PDF" : "PDFs"}` : null].filter(Boolean).join(" · ") : "Message, orders PDFs"; })()} <ChevronRight size={14} color={T.ashFaint} /></span>
           </button>
         )}
         {ev.isMajor && ev.guestCheckout && !ev.deleted && !ev.canceled && <TicketButtonCard ev={ev} />}
@@ -3682,6 +4053,7 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
             )}
           </>
         )}
+        </DeskSections>
       </div>
     </div>
     {/* No bottom bar while a venue's suggestion waits on the organizer:
@@ -3721,7 +4093,28 @@ function EventOverviewScreen({ ev, onBack, onEdit, onOpenRoster, onOpenCheckIn, 
 // typed in (or copied from an Atlas field) and lives on the event itself.
 // The mode is fixed for an event's life — isMajor/fieldId/hostOwnerId are
 // immutable in the Firestore rules.
+// Chrono limits list helpers (Major events, 2026-12-13). Reads the current
+// list shape and the old fixed { aeg, sniper, dmr } shape a field may still
+// carry, and drops rows with nothing typed in them.
+function toChronoRows(ch) {
+  if (Array.isArray(ch)) return ch.map((item) => ({ label: item?.label || "", value: item?.value || "" }));
+  if (ch && typeof ch === "object") {
+    return [["AEG", ch.aeg], ["Sniper", ch.sniper], ["DMR", ch.dmr]]
+      .filter(([, v]) => v)
+      .map(([label, value]) => ({ label, value }));
+  }
+  return [];
+}
+function cleanChronoRows(rows) {
+  const clean = (rows || [])
+    .map((ch) => ({ label: (ch.label || "").trim().slice(0, 40), value: (ch.value || "").trim().slice(0, 80) }))
+    .filter((ch) => ch.value)
+    .slice(0, 20);
+  return clean.length > 0 ? clean : null;
+}
+
 function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName = "", hostLinks = null, payoutsEnabled, savedPackingLists = [], existing, onBack, createEvent, createMajorEvent, updateEvent, newEventId, allFields , onPublished, organizerVerified = false, organizerLogoUrl = null }) {
+  const isDesktop = useIsDesktop();
   // Guest checkout (Phase C): sell from the organizer's own website.
   // Verified organizers only; the server checks too.
   const [guestCheckoutOn, setGuestCheckoutOn] = useState(existing?.guestCheckout === true);
@@ -3832,6 +4225,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [maxCapacity, setMaxCapacity] = useState(existing?.maxCapacity || "");
   // Ticket sales cutoff (2026-11-28): optional date + time, the event's own
   // wall clock (same as date/startTime). Empty = sell until the event ends.
+  // Hide attendance (2026-12-28): off = players don't see how many people are
+  // going (the player app's lib/attendance.js). Missing on an event = shown.
+  const [hideAttendance, setHideAttendance] = useState(existing?.hideAttendance === true);
   const [salesCloseDate, setSalesCloseDate] = useState(existing?.salesCloseDate || "");
   const [salesCloseTime, setSalesCloseTime] = useState(existing?.salesCloseTime || "23:59");
   // Rough editor-side check (no time zone math needed: both are the event's
@@ -3849,7 +4245,15 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
   const [description, setDescription] = useState(existing?.description || "");
   // Event rules + event-only links (Majors, 2026-12-07).
   const [rulesText, setRulesText] = useState((existing?.rules || []).join("\n"));
+  // Chrono limits for this Major (2026-12-13): same { label, value } list a
+  // field keeps on its own profile, set per event because a Major has no home
+  // field. Players see this list in place of the venue field's limits.
+  const [chronoLimits, setChronoLimits] = useState(toChronoRows(existing?.chrono));
+  const addChronoLimit = () => setChronoLimits([...chronoLimits, { label: "", value: "" }]);
+  const updateChronoLimit = (i, key, value) => setChronoLimits(chronoLimits.map((ch, idx) => (idx === i ? { ...ch, [key]: value } : ch)));
+  const removeChronoLimit = (i) => setChronoLimits(chronoLimits.filter((_, idx) => idx !== i));
   const [eventLinks, setEventLinks] = useState(() => linksToForm(existing?.links));
+  const [scheduleRows, setScheduleRows] = useState(() => scheduleToForm(existing?.schedule));
   // Registration questions (Form step). See RegistrationEditor.
   const [regForm, setRegForm] = useState(() => registrationToForm(existing?.registration));
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl || null);
@@ -3969,6 +4373,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     title !== snapshot.title || date !== snapshot.date || endDate !== snapshot.endDate ||
     startTime !== snapshot.startTime || endTime !== snapshot.endTime || briefingTime !== snapshot.briefingTime || price !== snapshot.price || maxCapacity !== snapshot.maxCapacity ||
     dayOfPrice !== (existing?.dayOfPrice || "") ||
+    hideAttendance !== (existing?.hideAttendance === true) ||
     salesCloseDate !== (existing?.salesCloseDate || "") ||
     (!!salesCloseDate && salesCloseTime !== (existing?.salesCloseTime || "23:59")) ||
     type !== snapshot.type || description !== snapshot.description || imageUrl !== snapshot.imageUrl ||
@@ -3985,7 +4390,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       JSON.stringify(groups) !== JSON.stringify(toGroupRows(initialTr.questions)) ||
       JSON.stringify(teamsRoles) !== JSON.stringify(initialTr) ||
       rulesText !== (existing?.rules || []).join("\n") ||
+      JSON.stringify(chronoLimits) !== JSON.stringify(toChronoRows(existing?.chrono)) ||
       JSON.stringify(eventLinks) !== JSON.stringify(linksToForm(existing?.links)) ||
+      JSON.stringify(scheduleRows) !== JSON.stringify(scheduleToForm(existing?.schedule)) ||
       JSON.stringify(registrationNormalized) !== JSON.stringify(normalizeRegistration(registrationToForm(existing?.registration), regCtx))
     )) ||
     waiverText !== (existing?.waiver?.text || "") ||
@@ -4128,7 +4535,14 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       // links. hostLinks = the organizer's links from Settings, copied here
       // because players can't read owners docs.
       rules: rulesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 60),
+      // null = none set, so the player app falls back to the venue field's.
+      chrono: cleanChronoRows(chronoLimits),
       links: linksFromForm(eventLinks).links || null,
+      ...(() => {
+        const s = scheduleFromForm(scheduleRows, { date, endDate }).schedule || [];
+        const changed = JSON.stringify(s) !== JSON.stringify(existing?.schedule || []);
+        return { schedule: s, ...(changed && existing ? { scheduleUpdatedAt: new Date() } : {}) };
+      })(),
       registration: registrationNormalized,
       guestCheckout: organizerVerified && guestCheckoutOn,
       guestButtonStyle,
@@ -4242,6 +4656,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         : null;
     })(),
     maxCapacity: maxCapacity ? parseInt(maxCapacity, 10) : null,
+    hideAttendance,
     salesCloseDate: salesCloseDate || null,
     salesCloseTime: salesCloseDate ? (salesCloseTime || "23:59") : null,
     type: venueMode ? "MAJOR" : type,
@@ -4275,6 +4690,11 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       setError(linkCheck.error);
       return;
     }
+    const scheduleCheck = venueMode ? scheduleFromForm(scheduleRows, { date, endDate }) : {};
+    if (scheduleCheck.error) {
+      setError(scheduleCheck.error);
+      return;
+    }
     if (!title.trim() || (!draft && !date)) {
       setError(draft ? "Give it a title before saving." : "Title and date are required to publish.");
       return;
@@ -4287,15 +4707,12 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       setError("Venue name, address, city and state are required to publish — players need to know where to go.");
       return;
     }
-    // A paid event can't take payment until payouts are set up (the booking
-    // function refuses to start checkout for a host with no connected
-    // account), so publishing one would put a broken Reserve button in front
-    // of players. Drafts are still fine. Paid add-ons count too: a free
-    // ticket with a priced add-on still goes through checkout. (Field
-    // events keep their existing behavior; this gate is organizer events
-    // only.)
-    if (venueMode && !draft && !payoutsEnabled && ((!isFreeEvent && parsePrice(price) !== null) || addons.some((r) => r.name.trim() && (parsePrice(r.price) || 0) > 0) || groups.some((g) => g.choices.some((c) => c.label.trim() && (parsePrice(c.price) || 0) > 0)))) {
-      setError("Set up payouts first (Dashboard → Set up payouts) — players can't pay for a paid event until that's done. You can still save it as a draft.");
+    // Every Major needs payouts set up to publish, free or paid (Michael,
+    // 2026-12-13): Atlas Major is for real event organizers, not casual
+    // weekend games. publishMajorEvent enforces the same rule on the server.
+    // Drafts are still fine.
+    if (venueMode && !draft && !payoutsEnabled) {
+      setError("Set up payouts to publish (Dashboard → Set up payouts). Every Atlas Major event needs payouts set up before it goes live, including free events. You can still save it as a draft.");
       return;
     }
     if (!isFreeEvent && hasDayOfPrice) {
@@ -4386,6 +4803,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ["Price", isFreeEvent ? "Free" : (displayPrice(price) || "—")],
     ["Capacity", String(maxCapacity || "").trim() ? String(maxCapacity) : "No limit"],
     ["Ticket sales close", salesCloseDate && !salesCutoffIgnored ? `${salesCloseDateLabel} · ${formatTimeStr(salesCloseTime || "23:59")}` : "When the event ends"],
+    ["Who's going", hideAttendance ? "Hidden from players" : "Shown to players"],
     ["Waiver", String(waiverText || "").trim() ? "Yes" : "None"],
     ...(venueMode && venueNeedsApproval ? [["Check-in", effectiveCheckInBy === "venue" ? venueField.name : effectiveCheckInBy === "both" ? `You and ${venueField.name}` : "You"]] : []),
     ...(venueMode ? [["Registration", registrationNormalized ? [registrationNormalized.emergencyContact ? "Emergency contact" : null, registrationNormalized.teamAffiliation ? "Pair-up" : null, (() => { const n = registrationNormalized.sections.reduce((k, s) => k + s.questions.length, 0); return n ? `${n} question${n === 1 ? "" : "s"}` : null; })()].filter(Boolean).join(" · ") : "None"]] : []),
@@ -4393,7 +4811,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
     ...(venueMode ? [["Venue waiver", venueWaiverText.trim() ? (venueWaiverName.trim() || venueName.trim() || "Yes") : "None"]] : []),
     ["Check-in patch", patchImageUrl ? "Yes" : "None"],
   ];
-  return (
+  const editorView = (
     <div className="h-full relative">
     <div ref={editorScrollRef} className="h-full overflow-y-auto overflow-x-hidden" style={{ ...flatBg, paddingBottom: 120 }}>
       <div className="flex items-center gap-2 px-3 pt-3">
@@ -4414,7 +4832,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
       {/* More than 6 steps don't fit as labels on a 390px phone (each cell is
           ~45px), so the long editor shows numbers under the bars and names
           only the current step on the line below. */}
-      <div className={`grid px-5 pt-4 ${EDIT_STEPS.length > 6 ? "gap-1" : "gap-1.5"}`} style={{ gridTemplateColumns: `repeat(${EDIT_STEPS.length}, minmax(0, 1fr))` }}>
+      <div className={`grid px-5 pt-4 lg:hidden ${EDIT_STEPS.length > 6 ? "gap-1" : "gap-1.5"}`} style={{ gridTemplateColumns: `repeat(${EDIT_STEPS.length}, minmax(0, 1fr))` }}>
         {EDIT_STEPS.map((label, i) => (
           <button key={label} onClick={() => setStep(i)} className="text-left" style={{ minHeight: EDIT_STEPS.length > 6 ? 40 : 36 }} aria-current={step === i ? "step" : undefined} aria-label={`Step ${i + 1}: ${label}`}>
             <div style={{ height: 4, borderRadius: 2, background: i <= step ? T.accent : T.line }} />
@@ -4423,13 +4841,14 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         ))}
       </div>
       {EDIT_STEPS.length > 6 && (
-        <div className="px-5 text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.08em", color: T.ashDim }}>
+        <div className="px-5 text-[10px] font-semibold uppercase lg:hidden" style={{ ...mono, letterSpacing: "0.08em", color: T.ashDim }}>
           Step {step + 1} of {EDIT_STEPS.length} · {EDIT_STEPS[step]}
         </div>
       )}
 
       <div className="px-5 pt-4" style={{ maxWidth: "100%" }}>
         <div className="text-[32px] font-bold uppercase leading-none mb-5" style={{ ...cond, color: T.ash }}>{stepTitles[step]}</div>
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
 
         {EDIT_STEPS[step] === "Basics" && (<>
         <Eyebrow>Event Banner</Eyebrow>
@@ -4718,6 +5137,17 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
             Sales close before game day, so the day-of price will never apply.
           </p>
         )}
+        <label className="flex items-start gap-2 text-[13px] mb-4 p-3" style={{ ...body, color: T.ash, background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
+          <input type="checkbox" className="mt-0.5" checked={!hideAttendance} onChange={(e) => setHideAttendance(!e.target.checked)} />
+          <span>
+            <span className="font-semibold">Show players who's going</span>
+            <span className="block text-[12px] mt-0.5" style={{ color: T.ashDim }}>
+              {hideAttendance
+                ? "Players won't see how many people are going or interested, or how many spots are left. They'll still see their own friends who are going, and when something is full or sold out."
+                : "Players see how many people are going and interested, and who they are. Turn this off to hide it."}
+            </span>
+          </span>
+        </label>
         {!isFreeEvent && projectedRevenue && (
           <p className="text-[12px] mb-3 -mt-1" style={{ ...body, color: T.ashDim }}>
             Projected Revenue (Gross): <span style={{ fontWeight: 600, color: T.accent }}>${projectedRevenue}</span> — entry cost × capacity, not a real payment yet
@@ -4775,7 +5205,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
               </div>
               <p className="text-[11px] mt-2" style={{ ...body, color: T.ashFaint }}>
                 {feeLocked ? "Locked because this event already has bookings." : "One flat price per ticket. You can change this until the first booking."}
-                {!payoutsEnabled && <span style={{ color: T.alert }}> Payouts aren't set up yet, so you can save a paid event as a draft but not publish it.</span>}
+                {!payoutsEnabled && <span style={{ color: T.alert }}> Payouts aren't set up yet, so you can save this event as a draft but not publish it.</span>}
               </p>
             </div>
           );
@@ -4859,18 +5289,29 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         <>
         <TeamsRolesEditor tr={teamsRoles} setTr={setTeamsRoles} lockedIds={lockedIds} />
         <div className="mb-2 flex items-center justify-between">
-          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Other Questions</label>
-          <button onClick={addGroup} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Question</button>
+          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Pick-one questions</label>
+          <button onClick={addGroup} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add question</button>
         </div>
-        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          Priced or capped picks, like attendee type or weapon class. Each gets one answer per booking. For sign-up info like emergency contacts or sniper questions, use the Form step.
+        <p className="text-[12px] mb-2 -mt-1" style={{ ...body, color: T.ashDim }}>
+          A question where the player picks one answer from your list when they book. An answer can cost extra or have limited spots, and Atlas stops offering it once it&apos;s full.
+        </p>
+        <div className="mb-3 px-3 py-2.5" style={{ background: T.panelAlt, borderRadius: 10 }}>
+          <div className="text-[9px] font-semibold uppercase mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.06em" }}>For example</div>
+          <ul className="text-[12px] flex flex-col gap-0.5" style={{ ...body, color: T.ashDim, listStyle: "none", margin: 0, padding: 0 }}>
+            <li><b style={{ color: T.ash }}>Attendee type:</b> Player · Media (4 spots)</li>
+            <li><b style={{ color: T.ash }}>Camping:</b> Tent site +$10 (20 spots) · No camping</li>
+            <li><b style={{ color: T.ash }}>Weapon class:</b> AEG · HPA · Bolt-action sniper (6 spots)</li>
+          </ul>
+        </div>
+        <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>
+          Typed answers, like an emergency contact or a sniper&apos;s loadout, go in the Form step. Things players buy on top of their ticket go in Add-ons below.
         </p>
         {groups.map((g, gi) => {
           const groupLocked = lockedIds.has(g.id);
           return (
             <div key={g.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
               <div className="flex gap-2 mb-2">
-                <input value={g.label} onChange={(e) => updateGroup(gi, { label: e.target.value })} placeholder="Question, e.g. Attendee type"
+                <input value={g.label} onChange={(e) => updateGroup(gi, { label: e.target.value })} placeholder="Question, e.g. Camping"
                   className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
                 {!groupLocked && (
                   <button onClick={() => removeGroup(gi)} className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
@@ -4889,7 +5330,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
               )}
               {g.choices.map((c, ci) => (
                 <div key={c.id} className="flex gap-2 mb-2">
-                  <input value={c.label} onChange={(e) => updateGroupChoice(gi, ci, "label", e.target.value)} placeholder="e.g. Player, Media"
+                  <input value={c.label} onChange={(e) => updateGroupChoice(gi, ci, "label", e.target.value)} placeholder="Answer, e.g. Tent site"
                     className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
                   <input value={c.price} onChange={(e) => updateGroupChoice(gi, ci, "price", e.target.value)} placeholder="$0"
                     className="w-16 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
@@ -4916,15 +5357,27 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         <>
         <div className="mb-2 flex items-center justify-between">
           <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Add-ons</label>
-          <button onClick={addAddon} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Add-on</button>
+          <button onClick={addAddon} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add add-on</button>
         </div>
-        <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
-          Optional extras players can add when they book — a rental, a gear pack, a meal. Set how many you have and Atlas stops selling at zero (blank = unlimited). Max per person lets a player take more than one. Atlas's fee applies to the whole total and comes out of your payout.
+        <p className="text-[12px] mb-2 -mt-1" style={{ ...body, color: T.ashDim }}>
+          Optional things players can buy with their ticket. Unlike a pick-one question, players can skip them or take more than one.
+        </p>
+        <div className="mb-3 px-3 py-2.5" style={{ background: T.panelAlt, borderRadius: 10 }}>
+          <div className="text-[9px] font-semibold uppercase mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.06em" }}>For example</div>
+          <ul className="text-[12px] flex flex-col gap-0.5" style={{ ...body, color: T.ashDim, listStyle: "none", margin: 0, padding: 0 }}>
+            <li><b style={{ color: T.ash }}>Rental rifle package</b> · $35 · 15 available</li>
+            <li><b style={{ color: T.ash }}>Event patch</b> · $8 · up to 3 per person</li>
+            <li><b style={{ color: T.ash }}>Saturday dinner plate</b> · $12</li>
+            <li><b style={{ color: T.ash }}>Ghillie suit rental</b> · $15 · Snipers only</li>
+          </ul>
+        </div>
+        <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>
+          Quantity available: Atlas stops selling at zero (blank = unlimited). Max per person: how many one player can take. Atlas&apos;s fee applies to the whole total and comes out of your payout.
         </p>
         {addons.map((r, i) => (
           <div key={r.id} className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
             <div className="flex gap-2 mb-2">
-              <input value={r.name} onChange={(e) => updateAddon(i, "name", e.target.value)} placeholder="Add-on name"
+              <input value={r.name} onChange={(e) => updateAddon(i, "name", e.target.value)} placeholder="Name, e.g. Rental rifle package"
                 className="flex-1 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
               <input value={r.price} onChange={(e) => updateAddon(i, "price", e.target.value)} placeholder="$30 / Free"
                 className="w-20 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
@@ -4932,9 +5385,9 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
                 <Trash2 size={14} color={T.alert} />
               </button>
             </div>
-            <input value={r.includes} onChange={(e) => updateAddon(i, "includes", e.target.value)} placeholder="What's included"
+            <input value={r.includes} onChange={(e) => updateAddon(i, "includes", e.target.value)} placeholder="What's included, e.g. rifle, mask, 2 mags"
               className="w-full mb-2 px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
-            <input value={r.availability} onChange={(e) => updateAddon(i, "availability", e.target.value)} placeholder="Availability note"
+            <input value={r.availability} onChange={(e) => updateAddon(i, "availability", e.target.value)} placeholder="Note, e.g. Pick up at the check-in desk"
               className="w-full px-2.5 py-2 text-[12px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
             <div className="flex gap-2 mt-2">
               <label className="flex-1 min-w-0">
@@ -4999,11 +5452,45 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         </p>
         <TextField value={rulesText} onChange={setRulesText} rows={6} placeholder="Eye protection on at all times outside the safe zone…" />
 
+        <div className="mb-2 flex items-center justify-between">
+          <label className="text-[10px] font-semibold uppercase" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Chrono Limits</label>
+          <button onClick={addChronoLimit} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>+ Add Item</button>
+        </div>
+        <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>
+          Shown on the event page. If you leave this empty and the venue is a claimed Atlas field, players see that field&rsquo;s chrono limits instead.
+        </p>
+        <div className="mb-3">
+          {chronoLimits.map((ch, i) => (
+            <div key={i} className="flex gap-2 mb-2">
+              <input value={ch.label} onChange={(e) => updateChronoLimit(i, "label", e.target.value)} placeholder="e.g. AEG, Sniper, Pistol"
+                className="w-28 flex-shrink-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              <input value={ch.value} onChange={(e) => updateChronoLimit(i, "value", e.target.value)} placeholder="e.g. 400 FPS max (0.20g)"
+                className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={{ ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash }} />
+              <button onClick={() => removeChronoLimit(i)} aria-label="Remove chrono limit" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                <Trash2 size={14} color={T.alert} />
+              </button>
+            </div>
+          ))}
+          {chronoLimits.length === 0 && (
+            venueField?.ownerId && toChronoRows(venueField.chrono).length > 0 ? (
+              <button onClick={() => setChronoLimits(toChronoRows(venueField.chrono))} className="text-[12px] font-semibold transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent }}>
+                Copy {venueField.name || "the venue field"}&rsquo;s chrono limits
+              </button>
+            ) : (
+              <p className="text-[11px]" style={{ ...body, color: T.ashFaint }}>No chrono limits added yet.</p>
+            )
+          )}
+        </div>
+
         <Eyebrow>Event Links</Eyebrow>
         <p className="text-[11px] mb-2 -mt-1" style={{ ...body, color: T.ashFaint }}>
           Optional, for this event only (e.g. an event Discord channel or gear guide). Your organizer links from Settings show on every event automatically.
         </p>
         <LinksForm value={eventLinks} onChange={setEventLinks} />
+
+        <Eyebrow>Schedule of Events</Eyebrow>
+        <ScheduleEditor value={scheduleRows} onChange={setScheduleRows} date={date} endDate={endDate} />
+        <p className="text-[11px] mb-3" style={{ ...body, color: T.ashFaint }}>Your message and PDFs for booking emails (like team orders) are set up from the event's overview, under Booking Email.</p>
         </>)}
 
         <MapsEditor
@@ -5119,6 +5606,7 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         )}
         {publishNotice && <p className="text-[13px] mb-2" style={{ ...body, color: T.good }}>{publishNotice}</p>}
         {error && <p className="text-[13px] mb-2" style={{ ...body, color: T.alert }}>{error}</p>}
+        </DeskSections>
       </div>
     </div>
     {answersEmail && (
@@ -5169,6 +5657,35 @@ function EventEditScreen({ field, venueMode = false, ownerUid, defaultHostName =
         </button>
       )}
     </div>
+    </div>
+  );
+  // Desktop (2026-12-16): steps in a list on the left, the step in the
+  // middle, and on Teams a live preview of the player's picker on the right.
+  if (!isDesktop) return editorView;
+  return (
+    <div className="h-full flex">
+      <nav aria-label="Editor steps" className="h-full overflow-y-auto flex-shrink-0" style={{ width: 250, borderRight: `1px solid ${T.line}`, padding: "28px 16px" }}>
+        <div className="text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.12em", color: T.accent }}>{existing ? "Edit event" : "New event"}</div>
+        <div className="text-[24px] font-bold leading-tight mt-1 mb-5 break-words" style={{ ...cond, color: T.ash }}>{title || "Untitled event"}</div>
+        <ol className="flex flex-col gap-1" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {EDIT_STEPS.map((label, i) => (
+            <li key={label}>
+              <button onClick={() => setStep(i)} aria-current={step === i ? "step" : undefined} className="w-full flex items-center gap-3 text-left text-[14px]" style={{ ...body, minHeight: 44, padding: "0 10px", borderRadius: 10, background: step === i ? T.tint : "transparent", color: step === i ? T.accent : i < step ? T.ash : T.ashDim, fontWeight: step === i ? 600 : 400 }}>
+                <span className="flex items-center justify-center flex-shrink-0 text-[12px] font-semibold" style={{ ...mono, width: 24, height: 24, borderRadius: 999, background: i < step ? T.good : i === step ? T.accent : T.panelAlt, color: i <= step ? T.onAccent : T.ashDim }}>{i < step ? "\u2713" : i + 1}</span>
+                {label}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </nav>
+      <div className="h-full flex-1 min-w-0 relative">{editorView}</div>
+      {EDIT_STEPS[step] === "Teams" && (
+        <aside aria-label="Player preview" className="h-full overflow-y-auto flex-shrink-0" style={{ width: "clamp(220px, 22vw, 340px)", borderLeft: `1px solid ${T.line}`, padding: "28px 22px" }}>
+          <div className="text-[10px] font-semibold uppercase" style={{ ...mono, letterSpacing: "0.12em", color: T.ashFaint }}>What players see</div>
+          <TeamsRolesPreview tr={teamsRoles} />
+          <div className="text-[12px] mt-3" style={{ ...body, color: T.ashFaint }}>Updates as you type, so you can check the picker before you publish.</div>
+        </aside>
+      )}
     </div>
   );
 }
@@ -7087,7 +7604,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
                   {filtered.length === 0 ? (
                     <p className="text-[12px] mb-5" style={{ ...body, color: T.ashFaint }}>No one matches.</p>
                   ) : (
-                    <div className="mb-5">
+                    <div className="mb-5 desk-tiles">
                       {filtered.map((b) => renderPersonRow(b.uid, signatures.find((s) => s.uid === b.uid)?.signedName || b.callsign, b.bookedAt, b.checkedIn, null, b.checkedIn ? null : () => handleRowCheckIn(b)))}
                     </div>
                   )}
@@ -7132,7 +7649,7 @@ function RosterScreen({ event, onBack, onOpenCheckIn, banned, bannedLoading, ban
         ) : signatures.length === 0 ? (
           <p className="text-[12px] mb-5" style={{ ...body, color: T.ashFaint }}>No signatures yet.</p>
         ) : (
-          <div className="mb-5">
+          <div className="mb-5 desk-tiles">
             {/* "Parent not playing" acknowledgements are kept in the CSV, not as extra rows here. */}
             {signatures.filter((s) => !s.guardianAbsent).map((s, i) => renderPersonRow(s.uid || `sig-${i}`, s.signedName, s.signedAt, false, () => setSelectedSignature(s)))}
           </div>
@@ -7292,6 +7809,11 @@ function SignedWaiverModal({ activity, event, onClose }) {
           <div className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
             <div className="text-[14px] font-medium" style={{ ...body, color: T.ash }}>{activity.signedName}</div>
             {signedAtStr && <div className="text-[11px] mt-0.5" style={{ ...mono, color: T.ashFaint }}>{signedAtStr}</div>}
+            {(activity.signedVia === "guest_page" || activity.signedVia === "email_link") && (
+              <div className="text-[11px] mt-1" style={{ ...body, color: T.ashDim }}>
+                {activity.signedVia === "email_link" ? "Signed from the waiver link in their ticket email" : activity.signedByBuyer ? `Signed on guest checkout by ${activity.signedBy || "the buyer"}, who bought this ticket` : "Signed on guest checkout"}
+              </div>
+            )}
           </div>
 
           <div className="mb-3 p-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
@@ -7300,7 +7822,11 @@ function SignedWaiverModal({ activity, event, onClose }) {
               <div className="text-[12px] font-semibold" style={{ ...display, color: T.ash }}>Proof of signature</div>
             </div>
             <p className="text-[11px]" style={{ ...body, color: T.ashDim }}>
-              {activity.signedName}'s name came straight from their own Atlas account, not typed in freehand, and this record only exists because they scrolled through the full waiver and checked an explicit agreement box before submitting. Once created, it can't be edited or deleted by anyone — not them, not Atlas. Under the U.S. ESIGN Act, that's a legally valid electronic signature. Whether a specific waiver's wording holds up is a separate question that depends on your state's law and the waiver's own terms — worth a quick check with your own attorney if it's ever actually tested.
+              {activity.signedVia === "email_link"
+                ? `${activity.signedName} signed this from the private waiver link Atlas emailed them with their ticket: they scrolled through the full waiver, ticked an explicit agreement box and typed their full name, which had to match the name on their ticket. Atlas recorded the time, IP address and browser. Once created, it can't be edited or deleted by anyone, not them and not Atlas. Whether a specific waiver's wording holds up depends on your state's law; worth a quick check with your own attorney.`
+                : activity.signedVia === "guest_page"
+                ? `${activity.signedByBuyer ? `${activity.signedBy || "The buyer"} signed this for ${activity.signedName} as part of their order` : `${activity.signedName} signed this`} on the guest checkout page before paying: they scrolled through the full waiver, ticked an explicit agreement box and typed their full name, which had to match the buyer's name on the order. Atlas recorded the time, IP address and browser. Once created, it can't be edited or deleted by anyone, not them and not Atlas. Whether a specific waiver's wording holds up, and whether one adult can sign for another, depends on your state's law; worth a quick check with your own attorney.`
+                : <>{activity.signedName}'s name came straight from their own Atlas account, not typed in freehand, and this record only exists because they scrolled through the full waiver and checked an explicit agreement box before submitting. Once created, it can't be edited or deleted by anyone — not them, not Atlas. Under the U.S. ESIGN Act, that's a legally valid electronic signature. Whether a specific waiver's wording holds up is a separate question that depends on your state's law and the waiver's own terms — worth a quick check with your own attorney if it's ever actually tested.</>}
             </p>
           </div>
 
@@ -7606,6 +8132,70 @@ function ManualCheckInModal({ event, bookings, signatures, onClose }) {
   );
 }
 
+/* ---------- Desktop (2026-12-16) ----------
+   At 1024px and wider the bottom nav becomes a left rail and the Ops Board
+   becomes a grid. Phones and tablets keep the phone layout untouched. */
+const DESKTOP_QUERY = "(min-width: 1024px)";
+// Overlays that are one short message or choice: a full-width line of text
+// would be harder to read, so these stay in a centered column.
+const DESK_NARROW = new Set(["claim", "claimWelcome", "crewPrompt", "billing", "payouts", "venueRequest", "newEventChoice"]);
+const DESK_HEADS = [];
+function useIsDesktop() {
+  const [is, setIs] = useState(() => typeof window !== "undefined" && window.matchMedia ? window.matchMedia(DESKTOP_QUERY).matches : false);
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const mq = window.matchMedia(DESKTOP_QUERY);
+    const on = () => setIs(mq.matches);
+    on();
+    mq.addEventListener ? mq.addEventListener("change", on) : mq.addListener(on);
+    return () => (mq.removeEventListener ? mq.removeEventListener("change", on) : mq.removeListener(on));
+  }, []);
+  return is;
+}
+
+// Same tabs as the bottom nav, plus Analytics, which on phones is a row on Home.
+function OwnerSideRail({ active, onNavigate, onScan, profile }) {
+  const tabs = [
+    { key: "dashboard", label: "Home", icon: Home },
+    { key: "events", label: "Events", icon: Calendar },
+    { key: "roster", label: "Roster", icon: Users },
+    { key: "analytics", label: "Analytics", icon: BarChart3 },
+    { key: "settings", label: "Settings", icon: Menu },
+  ];
+  return (
+    <nav aria-label="Main" className="flex-shrink-0 flex flex-col gap-1.5 overflow-y-auto" style={{ width: 232, background: T.panel, borderRight: `1px solid ${T.line}`, padding: "24px 14px" }}>
+      <div className="flex items-center gap-2.5" style={{ padding: "0 8px 18px" }}>
+        {/* The organizer's company logo (uploaded for guest checkout) when they
+            have one; otherwise the Atlas "A". (2026-12-16) */}
+        {profile?.organizerLogoUrl ? (
+          <img src={profile.organizerLogoUrl} alt="" className="flex-shrink-0" style={{ width: 34, height: 34, borderRadius: 10, objectFit: "contain", background: T.panelAlt, border: `1px solid ${T.line}` }} />
+        ) : (
+          <div className="flex items-center justify-center flex-shrink-0" style={{ width: 34, height: 34, borderRadius: 10, background: T.accent }}>
+            <span className="text-[20px] font-bold" style={{ ...cond, color: T.onAccent }}>A</span>
+          </div>
+        )}
+        <div className="min-w-0">
+          <div className="text-[18px] font-bold uppercase leading-none" style={{ ...cond, color: T.ash, letterSpacing: "0.02em" }}>{APP_LABEL}</div>
+          {/* The event company name (Settings), falling back to the person's name. */}
+          {(profile?.organizerName || profile?.name) && <div className="text-[12px] truncate mt-1" style={{ ...body, color: T.ashDim }}>{profile.organizerName || profile.name}</div>}
+        </div>
+      </div>
+      <button onClick={onScan} className="flex items-center justify-center gap-2 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, height: 44, borderRadius: 12, background: T.accent, color: T.onAccent, marginBottom: 14 }}>
+        <ScanLine size={18} strokeWidth={2.2} /> Scan tickets
+      </button>
+      {tabs.map((t) => {
+        const Icon = t.icon;
+        const isActive = active === t.key;
+        return (
+          <button key={t.key} onClick={() => onNavigate(t.key)} aria-current={isActive ? "page" : undefined} className="flex items-center gap-3 text-left text-[14px] transition-colors duration-100" style={{ ...body, height: 44, padding: "0 12px", borderRadius: 10, background: isActive ? T.tint : "transparent", color: isActive ? T.accent : T.ash, fontWeight: isActive ? 600 : 400 }}>
+            <Icon size={18} strokeWidth={2} /> {t.label}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
 /* ---------- Bottom nav ---------- */
 // Five equal columns. The center slot is Scan: it opens the camera for
 // today's event, or the Roster tab to pick one. The active tab gets a tinted
@@ -7648,7 +8238,7 @@ function OwnerBottomNav({ active, onNavigate, onScan }) {
 }
 
 /* ---------- Events hub (top-level tab — all events across every claimed field) ---------- */
-function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartNewEvent, onEditEvent, onOpenOverview, onOpenRoster, deleteEvent, restoreEvent, duplicateEvent, updateEvent, profile, isOrganizer }) {
+function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartNewEvent, onEditEvent, onOpenOverview, onOpenRoster, deleteEvent, restoreEvent, duplicateEvent, updateEvent, profile, isOrganizer , selectedId = null }) {
   const [tab, setTab] = useState("upcoming");
   const [searchQuery, setSearchQuery] = useState("");
   const [pickerFieldId, setPickerFieldId] = useState(myFields[0]?.id || null);
@@ -7763,8 +8353,8 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
         setPublishError("This draft is missing a date or venue details — open it with the pencil button and finish those first.");
         return;
       }
-      if (!isBlankPriceText(pev.price) && parsePrice(pev.price) !== null && !profile?.payoutsEnabled) {
-        setPublishError("Set up payouts first (Dashboard → Set up payouts) — players can't pay for a paid event until that's done.");
+      if (!profile?.payoutsEnabled) {
+        setPublishError("Set up payouts to publish (Dashboard → Set up payouts). Every Atlas Major event needs payouts set up before it goes live, including free events. You can still save it as a draft.");
         return;
       }
     }
@@ -7860,7 +8450,7 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
             filtered.map((ev) => {
               const muted = ev.draft || ev.deleted || ev.canceled;
               return (
-                <div key={ev.id} className="relative" style={{ background: T.panel, border: `1px ${ev.draft ? "dashed" : "solid"} ${T.line}`, borderRadius: T.rCard }}>
+                <div key={ev.id} className="relative" style={{ background: T.panel, border: `1px ${ev.draft ? "dashed" : "solid"} ${ev.id === selectedId ? T.accent : T.line}`, borderRadius: T.rCard }}>
                   <button onClick={() => onOpenOverview(fieldFor(ev), ev)} className="w-full text-left transition-transform duration-100 active:scale-[0.99]" style={{ padding: "12px 56px 14px 12px" }}>
                     <span className="flex items-center gap-3">
                       <DateBlock date={ev.date} muted={muted} />
@@ -7934,9 +8524,11 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
           <div onClick={(e) => e.stopPropagation()} className="w-full p-5" style={{ background: T.panel, borderRadius: 8, maxWidth: 340 }}>
             <div className="text-[15px] font-semibold mb-1" style={{ ...display, color: T.ash }}>Cancel this event?</div>
             <p className="text-[13px] mb-4" style={{ ...body, color: T.ashDim }}>
-              "{confirmCancel.title}" will be marked canceled — anyone who reserved or favorited it will see that. Any player who already paid for a ticket gets a digital voucher, good for a future event {confirmCancel.isMajor ? "you run" : "at this field"}, instead of a refund. This keeps the real record, unlike delete, and can be reversed by editing the event again.
+              {profile?.noCancelVouchers
+                ? <>"{confirmCancel.title}" will be marked canceled. Anyone who reserved or favorited it will see that, and players get a notice that you'll contact them about their ticket. No vouchers are issued: refunds are up to you.</>
+                : <>"{confirmCancel.title}" will be marked canceled — anyone who reserved or favorited it will see that. Any player who already paid for a ticket gets a digital voucher, good for a future event {confirmCancel.isMajor ? "you run" : "at this field"}, instead of a refund. This keeps the real record, unlike delete, and can be reversed by editing the event again.</>}
             </p>
-            <label className="block mb-4">
+            {!profile?.noCancelVouchers && <label className="block mb-4">
               <span className="block text-[11px] font-semibold uppercase mb-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.04em" }}>Vouchers expire after (days)</span>
               <input
                 type="number"
@@ -7948,7 +8540,7 @@ function EventsHubScreen({ myFields, events, eventsLoading, onNewEvent, onStartN
                 className="w-full px-3 py-2 text-[13px]"
                 style={{ ...body, color: T.ash, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 6 }}
               />
-            </label>
+            </label>}
             {cancelError && (
               <p className="text-[12px] mb-3" style={{ ...body, color: T.alert }}>{cancelError}</p>
             )}
@@ -8034,7 +8626,7 @@ function RosterHubScreen({ events, eventsLoading, onOpenRoster, onOpenCheckIn })
             {live.length > 0 && (
               <>
                 <SectionHead title="Today" />
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2 desk-tiles">
                   {live.map((ev) => (
                     <div key={ev.id} style={{ ...card, border: `1px solid ${T.accent}`, padding: 12 }}>
                       <button onClick={() => onOpenRoster(ev)} className="w-full flex items-center gap-3 text-left">
@@ -8060,7 +8652,7 @@ function RosterHubScreen({ events, eventsLoading, onOpenRoster, onOpenCheckIn })
             {rest.length > 0 && (
               <>
                 <SectionHead title={live.length > 0 ? "Other events" : "Events"} />
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2 desk-tiles">
                   {rest.map((ev) => (
                     <button
                       key={ev.id}
@@ -8569,7 +9161,7 @@ function PayoutsScreen({ profile, onBack, checking }) {
   };
 
   const header = (
-    <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+    <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
       <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
         <ChevronLeft size={20} color={T.ash} />
       </button>
@@ -8798,7 +9390,8 @@ function OrganizerLogoSetting({ uid, logoUrl }) {
   );
 }
 
-function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
+function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, changePassword, deleteAccount, setAccountRoles, isFieldOwner, isOrganizer, hasFields, onOpenBilling, onOpenPayouts, onOpenYearInReview, showYearInReview = false, onOpenStaff, onOpenDiscounts, onLogout , daylight, onToggleDaylight}) {
+  const isDesktop = useIsDesktop();
   // Organizer-only accounts have no field fee model to show.
   const showFieldFee = isFieldOwner || !isOrganizer;
   const [rolesSaving, setRolesSaving] = useState(false);
@@ -8982,6 +9575,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
       </div>
 
       <div className="px-6">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS} maxColumns={3}>
         <Eyebrow>Display</Eyebrow>
         <button
           onClick={onToggleDaylight}
@@ -9108,6 +9702,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
           </span>
           <ChevronRight size={16} color={T.ashFaint} />
         </button>
+        {showYearInReview && (
         <button
           onClick={onOpenYearInReview}
           className="w-full mb-6 p-4 flex items-center justify-between transition-transform duration-100 active:scale-[0.98]"
@@ -9116,6 +9711,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
           <span className="text-[13px] font-medium" style={{ ...body, color: T.ash }}>Year in Review</span>
           <ChevronRight size={16} color={T.ashFaint} />
         </button>
+        )}
 
         {(hasFields || isOrganizer) && onOpenStaff && (
           <>
@@ -9218,7 +9814,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
 
         <Eyebrow>Support</Eyebrow>
         <a
-          href="https://discord.gg/4FFyd2qAs"
+          href="https://discord.gg/P2TMvXkznr"
           target="_blank"
           rel="noreferrer"
           className="w-full mb-6 p-4 flex items-center justify-between"
@@ -9275,6 +9871,7 @@ function SettingsScreen({ profile, user, updateOwnerName, updateOrganizerName, c
         )}
 
         <p className="text-[11px] text-center" style={{ ...body, color: T.ashFaint }}>{isOrganizer && !showFieldFee ? "Atlas Event Organizer" : isOrganizer ? "Atlas Field Owner · Event Organizer" : "Atlas Field Owner"}</p>
+        </DeskSections>
       </div>
 
       {showLegal && (
@@ -9655,6 +10252,181 @@ function discountLabel(d) {
 }
 const blankDiscountForm = () => ({ code: "", kind: "percent", amount: "", eventIds: [], startsOn: "", endsOn: "", maxUses: "", maxPerPlayer: "1" });
 
+// Booking email (2026-12-18, RealSim "military orders"; scope:
+// claude/atlas-major-booking-email-orders-scope.md). The organizer's message
+// for every confirmation email, plus PDFs sent to everyone, to one team, or
+// to one role. Files are private (hostEventDocs/{uid}/{eventId}/…); Cloud
+// Functions attach the right ones per player. Only bookings made after a
+// file is added get it (nothing is re-sent), except people whose team
+// changes or who receive a moved ticket.
+const BOOKING_DOC_MAX = 10 * 1024 * 1024;
+const BOOKING_MSG_MAX = 2000;
+function bookingDocScopes(ev) {
+  const groups = Array.isArray(ev.selectionGroups) ? ev.selectionGroups : [];
+  const out = [{ value: "all", label: "Everyone" }];
+  for (const g of groups.filter((x) => x && x.kind === "team")) {
+    for (const ch of g.choices || []) out.push({ value: `${g.id}|${ch.id}`, label: `Team: ${ch.label}` });
+  }
+  for (const g of groups.filter((x) => x && x.kind === "role")) {
+    const tg = groups.find((x) => x.id === g.showIf?.groupId);
+    const team = tg?.choices?.find((x) => x.id === g.showIf?.choiceId);
+    for (const ch of g.choices || []) out.push({ value: `${g.id}|${ch.id}`, label: `Role: ${ch.label}${team ? ` (${team.label})` : ""}` });
+  }
+  return out;
+}
+const scopeValue = (s) => (s === "all" || !s ? "all" : `${s.groupId}|${s.choiceId}`);
+const scopeFromValue = (v) => (v === "all" ? "all" : { groupId: v.split("|")[0], choiceId: v.split("|")[1] });
+const fmtMb = (n) => `${(n / (1024 * 1024)).toFixed(n < 1024 * 1024 ? 2 : 1)} MB`;
+
+function BookingEmailScreen({ ev, onBack, updateEvent }) {
+  const isDesktop = useIsDesktop();
+  const saved = ev.bookingEmail || {};
+  const [message, setMessage] = useState(saved.message || "");
+  const [docs, setDocs] = useState(() => (Array.isArray(saved.docs) ? saved.docs : []));
+  const [uploading, setUploading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const scopes = bookingDocScopes(ev);
+  const fileRef = useRef(null);
+  const uploadedHere = useRef([]);
+  const dirty = message.trim() !== (saved.message || "").trim() || JSON.stringify(docs) !== JSON.stringify(Array.isArray(saved.docs) ? saved.docs : []);
+
+  const onPick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.type !== "application/pdf" && !/\.pdf$/i.test(file.name)) { setError("Only PDF files can be attached."); return; }
+    if (file.size > BOOKING_DOC_MAX) { setError(`That file is ${fmtMb(file.size)}. The limit is 10 MB per PDF.`); return; }
+    setError("");
+    setUploading(true);
+    const id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const path = `hostEventDocs/${ev.hostOwnerId}/${ev.id}/${id}.pdf`;
+    try {
+      await uploadBytes(ref(storage, path), file, { contentType: "application/pdf" });
+      uploadedHere.current.push(path);
+      setDocs((prev) => [...prev, { id, path, filename: file.name.slice(0, 80), size: file.size, scope: "all", updatedAt: new Date().toISOString() }]);
+    } catch (err) {
+      console.error("upload booking doc:", err);
+      setError("Couldn't upload that file. Try again.");
+    } finally {
+      setUploading(false);
+    }
+  };
+  const save = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const clean = docs.map((d) => ({ id: d.id, path: d.path, filename: String(d.filename || "").trim().slice(0, 80) || "Orders.pdf", size: d.size, scope: d.scope, updatedAt: d.updatedAt || null }));
+      await updateEvent(ev.id, { bookingEmail: { message: message.trim().slice(0, BOOKING_MSG_MAX), docs: clean } });
+      // Files removed from the list: delete them (best effort).
+      const keep = new Set(clean.map((d) => d.path));
+      for (const d of Array.isArray(saved.docs) ? saved.docs : []) if (!keep.has(d.path)) deleteObject(ref(storage, d.path)).catch(() => {});
+      uploadedHere.current = [];
+      onBack();
+    } catch (err) {
+      console.error("save booking email:", err);
+      setError("Couldn't save. Try again.");
+      setBusy(false);
+    }
+  };
+  const back = () => {
+    if (dirty && !window.confirm("Leave without saving the booking email?")) return;
+    // Uploaded on this screen but never saved: remove them.
+    for (const p of uploadedHere.current) deleteObject(ref(storage, p)).catch(() => {});
+    onBack();
+  };
+  const inputStyle = { ...body, background: T.panelAlt, border: `1px solid ${T.line}`, borderRadius: 4, color: T.ash, boxSizing: "border-box", minWidth: 0, maxWidth: "100%" };
+  const small = { ...mono, color: T.ashFaint, letterSpacing: "0.04em" };
+  return (
+    <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
+      <StaffHeader title="Booking Email" sub={ev.title} onBack={back} />
+      <div className="px-6 pt-4">
+        <DeskSections desktop={isDesktop} heads={DESK_HEADS}>
+        <p data-full className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>
+          Added to every booking confirmation for this event, under Atlas's ticket details. Only players who book after you save get it; Atlas doesn't re-send to people already booked, except a player whose team changes or who gets a moved ticket.
+        </p>
+
+        <Eyebrow>Message to players</Eyebrow>
+        <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, BOOKING_MSG_MAX))} rows={5} placeholder="e.g. Report to the TOC by 0800 Friday. Bring 1 case of water per ticket."
+          className="w-full px-3 py-2.5 text-[14px] outline-none mb-1" style={{ ...inputStyle, resize: "vertical", display: "block" }} />
+        <p className="text-[10px] mb-5 text-right" style={small}>{message.length}/{BOOKING_MSG_MAX}</p>
+
+        <Eyebrow>PDF attachments</Eyebrow>
+        <p className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>
+          Each PDF goes to everyone, to one team, or to one role (for example a team's military orders). A player gets the everyone files plus their own team's and role's. Up to 10 MB each. Files are private: players only get them by email.
+        </p>
+        {docs.map((d, i) => (
+          <div key={d.id} className="mb-3 p-2.5" style={{ background: T.panel, borderRadius: T.rCard, border: `1px solid ${T.line}` }}>
+            <div className="flex gap-2 mb-2 items-center">
+              <input value={d.filename} onChange={(e) => setDocs((prev) => prev.map((x, j) => (j === i ? { ...x, filename: e.target.value.slice(0, 80) } : x)))}
+                className="flex-1 min-w-0 px-2.5 py-2 text-[13px] bg-transparent outline-none" style={inputStyle} aria-label="File name players see" />
+              <button onClick={() => setDocs((prev) => prev.filter((_, j) => j !== i))} aria-label="Remove file" className="w-9 h-9 flex-shrink-0 flex items-center justify-center transition-transform duration-100 active:scale-90" style={{ background: T.panelAlt, borderRadius: T.rPill }}>
+                <Trash2 size={14} color={T.alert} />
+              </button>
+            </div>
+            <div className="flex gap-2 items-center">
+              <label className="flex-1 min-w-0">
+                <span className="block text-[9px] font-semibold uppercase mb-0.5" style={small}>Goes to</span>
+                <select value={scopeValue(d.scope)} onChange={(e) => setDocs((prev) => prev.map((x, j) => (j === i ? { ...x, scope: scopeFromValue(e.target.value) } : x)))}
+                  className="w-full px-2 py-2 text-[13px] outline-none" style={{ ...inputStyle, colorScheme: T.scheme }}>
+                  {scopes.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                  {!scopes.some((s) => s.value === scopeValue(d.scope)) && <option value={scopeValue(d.scope)}>A team or role that no longer exists</option>}
+                </select>
+              </label>
+              <span className="text-[11px] pt-3" style={{ ...mono, color: T.ashFaint }}>{fmtMb(d.size || 0)}</span>
+            </div>
+          </div>
+        ))}
+        <input ref={fileRef} type="file" accept="application/pdf,.pdf" onChange={onPick} style={{ display: "none" }} />
+        <button onClick={() => fileRef.current?.click()} disabled={uploading} className="flex items-center gap-1.5 text-[12px] font-semibold mb-5 transition-transform duration-100 active:scale-95" style={{ ...body, color: T.accent, minHeight: 36, opacity: uploading ? 0.6 : 1 }}>
+          <Upload size={14} /> {uploading ? "Uploading…" : "Add PDF"}
+        </button>
+        {scopes.length === 1 && <p className="text-[11px] mb-4" style={{ ...body, color: T.ashFaint }}>Add teams and roles in the event editor to send files to one team or role.</p>}
+
+        {error && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+        <PrimaryButton onClick={save} disabled={busy || uploading || !dirty}>{busy ? "Saving…" : "Save Booking Email"}</PrimaryButton>
+        </DeskSections>
+      </div>
+    </div>
+  );
+}
+
+// Schedule of events on its own (2026-12-18): reached from the event
+// overview, so late changes don't mean walking through the whole editor.
+function EventScheduleScreen({ ev, onBack, updateEvent }) {
+  const [rows, setRows] = useState(() => scheduleToForm(ev.schedule));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const dirty = JSON.stringify(rows) !== JSON.stringify(scheduleToForm(ev.schedule));
+  const save = async () => {
+    const r = scheduleFromForm(rows, { date: ev.date, endDate: ev.endDate });
+    if (r.error) { setError(r.error); return; }
+    setBusy(true);
+    setError("");
+    try {
+      const changed = JSON.stringify(r.schedule) !== JSON.stringify(ev.schedule || []);
+      if (changed) await updateEvent(ev.id, { schedule: r.schedule, scheduleUpdatedAt: new Date() });
+      onBack();
+    } catch (err) {
+      console.error("save schedule:", err);
+      setError("Couldn't save the schedule. Try again.");
+      setBusy(false);
+    }
+  };
+  const back = () => { if (!dirty || window.confirm("Leave without saving the schedule?")) onBack(); };
+  return (
+    <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
+      <StaffHeader title="Schedule of Events" sub={ev.title} onBack={back} />
+      <div className="px-6 pt-4">
+        <ScheduleEditor value={rows} onChange={setRows} date={ev.date} endDate={ev.endDate} />
+        {error && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+        <PrimaryButton onClick={save} disabled={busy || !dirty}>{busy ? "Saving…" : "Save Schedule"}</PrimaryButton>
+        <p className="text-[11px] mt-2" style={{ ...body, color: T.ashFaint }}>Players see it on the event page and from their event card in the Atlas app, marked with when it was last updated.</p>
+      </div>
+    </div>
+  );
+}
+
 function DiscountCodesScreen({ uid, events, onBack }) {
   const [codes, setCodes] = useState(null);
   const [form, setForm] = useState(null); // null | { ...fields, editing: key|null }
@@ -9772,6 +10544,8 @@ function DiscountCodesScreen({ uid, events, onBack }) {
         {notice && <p className="text-[13px] mb-3" style={{ ...body, color: T.good }}>{notice}</p>}
         {error && !form && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
 
+        <div className="desk-side">
+        <div>
         {form ? (
           <div className="p-4 mb-4" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd }}>
             <div className="text-[15px] font-semibold mb-3" style={{ ...body, color: T.ash }}>{form.editing ? `Edit ${form.code}` : "New code"}</div>
@@ -9838,11 +10612,13 @@ function DiscountCodesScreen({ uid, events, onBack }) {
           </button>
         )}
 
+        </div>
+        <div>
         {codes === null ? (
           <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>Loading…</p>
         ) : codes.length === 0 ? (
           !form && <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>No codes yet.</p>
-        ) : codes.map((d) => {
+        ) : <div className="desk-tiles">{codes.map((d) => {
           const [label, color] = status(d);
           return (
             <div key={d.key} className="p-4 mb-3" style={{ background: T.panel, borderRadius: T.rCard, boxShadow: T.shadowMd, opacity: d.paused ? 0.7 : 1 }}>
@@ -9875,7 +10651,9 @@ function DiscountCodesScreen({ uid, events, onBack }) {
               )}
             </div>
           );
-        })}
+        })}</div>}
+        </div>
+        </div>
       </div>
     </div>
   );
@@ -9883,7 +10661,7 @@ function DiscountCodesScreen({ uid, events, onBack }) {
 
 function StaffHeader({ title, sub, onBack }) {
   return (
-    <div className="px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
+    <div className="desk-head px-6 pt-2 pb-4 flex items-center" style={{ borderBottom: `1px solid ${T.line}` }}>
       <button onClick={onBack} className="w-9 h-9 -ml-2 flex items-center justify-center transition-transform duration-100 active:scale-90">
         <ChevronLeft size={20} color={T.ash} />
       </button>
@@ -9975,6 +10753,7 @@ function CrewScreen({ scopes, events, onBack, onOpenEventStaff }) {
             ) : (
               <>
                 {staff.length === 0 && invites.length === 0 && <p className="text-[12px] mb-4" style={{ ...body, color: T.ashFaint }}>No crew yet.</p>}
+                <div className="desk-tiles">
                 {staff.map((s) => (
                   <div key={s.id} className="mb-2 p-3" style={staffCard()}>
                     <div className="flex items-start justify-between gap-2">
@@ -10000,6 +10779,7 @@ function CrewScreen({ scopes, events, onBack, onOpenEventStaff }) {
                     </div>
                   </div>
                 ))}
+                </div>
                 {invites.length > 0 && <div className="mt-4"><Eyebrow>Pending invites</Eyebrow></div>}
                 {invites.map((inv) => (
                   <div key={inv.id} className="mb-2 p-3 flex items-center justify-between" style={staffCard()}>
@@ -10016,7 +10796,7 @@ function CrewScreen({ scopes, events, onBack, onOpenEventStaff }) {
                 ))}
               </>
             )}
-            <div className="mt-5">
+            <div className="mt-5 lg:max-w-[620px]">
               <Eyebrow>Add to crew</Eyebrow>
               {atCap ? (
                 <p className="text-[12px] mb-4" style={{ ...body, color: T.ashDim }}>{STAFF_CAP} of {STAFF_CAP} on your crew. Remove someone to add another.</p>
@@ -10221,7 +11001,7 @@ function EventStaffScreen({ event, scope, prevEvent, canDismiss = true, onBack, 
             <p className="text-[13px]" style={{ ...body, color: T.ashDim }}>No one's on your crew yet.</p>
             {onOpenCrew && <button onClick={onOpenCrew} className="mt-2 text-[12px] font-semibold" style={{ ...body, color: T.accent }}>Add people to your crew</button>}
           </div>
-        ) : staff.map((m) => {
+        ) : <div className="desk-tiles">{staff.map((m) => {
           const a = assignments[m.id];
           const on = assignmentOn(a);
           const declined = !!a?.declined && a.removed !== true;
@@ -10250,7 +11030,7 @@ function EventStaffScreen({ event, scope, prevEvent, canDismiss = true, onBack, 
               )}
             </div>
           );
-        })}
+        })}</div>}
         {invites.length > 0 && (
           <p className="text-[11px] mt-2" style={{ ...body, color: T.ashFaint }}>{invites.length} invited {invites.length === 1 ? "person hasn't" : "people haven't"} signed in yet, so they can't be put on events.</p>
         )}
@@ -10415,93 +11195,238 @@ function PackCheckScreen({ event, onBack }) {
   const { bookings, bookingsLoading } = useEventBookings(event.id);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(null); // booking
-  const list = bookings
+  // 2026-12-18 (Michael): check-in comes first and the gear check later in
+  // the day, so only checked-in players are listed.
+  const arrived = bookings.filter((b) => b.checkedIn);
+  const list = arrived
     .filter((b) => !q.trim() || String(b.callsign || "").toLowerCase().includes(q.trim().toLowerCase()))
     .sort((a, b) => String(a.callsign || "").localeCompare(String(b.callsign || "")));
   return (
     <div className="h-full overflow-y-auto pb-24" style={{ ...flatBg }}>
       <StaffHeader title="Pack List" sub={event.title} onBack={onBack} />
       <div className="px-6 pt-4">
-        <div className="mb-3 flex items-center gap-2 px-3" style={{ ...staffCard(), minHeight: 44 }}>
+        <div className="mb-3 flex items-center gap-2 px-3" style={{ ...staffCard(), minHeight: 48 }}>
           <Search size={15} color={T.ashFaint} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search callsign" className="flex-1 bg-transparent outline-none text-[14px]" style={{ ...body, color: T.ash }} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search callsign" className="flex-1 bg-transparent outline-none text-[15px]" style={{ ...body, color: T.ash }} />
         </div>
         {bookingsLoading ? (
           <div className="text-[13px] py-6 text-center" style={{ ...body, color: T.ashFaint }}>Loading…</div>
+        ) : arrived.length === 0 ? (
+          <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>Players show up here once they're checked in.</p>
         ) : list.length === 0 ? (
-          <p className="text-[12px]" style={{ ...body, color: T.ashFaint }}>No players found.</p>
-        ) : list.map((b) => (
-          <button key={b.uid || b.id} onClick={() => setOpen(b)} className="w-full mb-2 p-3 flex items-center justify-between text-left" style={staffCard()}>
+          <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>No checked-in players match that.</p>
+        ) : <div className="desk-tiles">{list.map((b) => (
+          <button key={b.uid || b.id} onClick={() => setOpen(b)} className="w-full mb-2 p-4 flex items-center justify-between text-left transition-transform duration-100 active:scale-[0.98]" style={{ ...staffCard(), minHeight: 60 }}>
             <div>
-              <div className="text-[13px] font-semibold" style={{ ...body, color: T.ash }}>{b.callsign || "Player"}</div>
-              <div className="text-[11px]" style={{ ...body, color: T.ashFaint }}>{(b.attendeeCount || 1) > 1 ? `Party of ${b.attendeeCount}` : "1 player"}{b.checkedIn ? " · checked in" : ""}</div>
+              <div className="text-[15px] font-semibold" style={{ ...body, color: T.ash }}>{b.callsign || "Player"}</div>
+              <div className="text-[12px]" style={{ ...body, color: T.ashFaint }}>{(b.attendeeCount || 1) > 1 ? `Party of ${b.attendeeCount}` : "1 player"}</div>
             </div>
-            <ChevronRight size={16} color={T.ashFaint} />
+            <ChevronRight size={18} color={T.ashFaint} />
           </button>
-        ))}
+        ))}</div>}
       </div>
       {open && <PackCheckParty event={event} booking={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
+// Green items for a saved check record (same logic as packCheckGreens in
+// packingList.js; kept here so this shared block needs no extra import).
+// Records from before the 2026-12-18 rework have no `verified`.
+function packCheckGreensFor(reqIds, record) {
+  if (!record) return [];
+  if (Array.isArray(record.verified)) { const v = new Set(record.verified); return reqIds.filter((id) => v.has(id)); }
+  if (record.status === "passed") return reqIds;
+  if (record.status === "missing") { const m = new Set(record.missing || []); return reqIds.filter((id) => !m.has(id)); }
+  return [];
+}
+
+function packTimeLabel(value) {
+  const sec = value?._seconds ?? value?.seconds;
+  const d = typeof value === "string" ? new Date(value) : typeof sec === "number" ? new Date(sec * 1000) : null;
+  return d && !isNaN(d) ? d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "";
+}
+
+// Pack List check, reworked 2026-12-18 (Michael). The player lays their gear
+// out on a tarp; staff tap each REQUIRED item they can see (big cards for
+// gloves: it turns green, tap again to undo). Pass unlocks once every
+// required item is green. Fail saves what's green, so a re-check (any staff
+// member, any phone) starts from there. Optional items aren't part of the
+// check. A faint PACKED tag means the player ticked it off in their own app;
+// it never pre-fills green. Saved only on Pass / Fail; until then the greens
+// are kept on this device. Per person: a party gets one tab per person.
 function PackCheckParty({ event, booking, onClose }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(null);
-  const [missing, setMissing] = useState({}); // { [attendeeKey]: { [itemId]: true } }
+  const [busy, setBusy] = useState(null); // "passed" | "missing"
+  const [active, setActive] = useState(null); // attendee key
+  const [greens, setGreens] = useState({}); // { [attendeeKey]: { [itemId]: true } }
   const uid = booking.uid || booking.id;
+  const draftKey = `atlas-packcheck:${event.id}:${uid}`;
+  const readDrafts = () => {
+    try { return JSON.parse(localStorage.getItem(draftKey) || "{}") || {}; } catch { return {}; }
+  };
+  const writeDraft = (key, ids) => {
+    try {
+      const d = readDrafts();
+      if (ids) d[key] = ids; else delete d[key];
+      if (Object.keys(d).length) localStorage.setItem(draftKey, JSON.stringify(d)); else localStorage.removeItem(draftKey);
+    } catch { /* storage blocked: greens just live in memory */ }
+  };
+  const reqSections = (list) => (list?.sections || [])
+    .map((s) => ({ id: s.id, title: s.title || "", items: (s.items || []).filter((i) => i.required) }))
+    .filter((s) => s.items.length > 0);
   const load = async () => {
     setError("");
-    try { setData(await loadPackCheck(event.id, uid)); }
-    catch (err) { console.error("loadPackCheck failed:", err); setError(staffErrorMessage(err)); }
+    try {
+      const d = await loadPackCheck(event.id, uid);
+      const reqIds = reqSections(d.list).flatMap((s) => s.items.map((i) => i.id));
+      const drafts = readDrafts();
+      const next = {};
+      for (const p of d.attendees || []) {
+        const saved = drafts[p.key];
+        const ids = Array.isArray(saved) ? reqIds.filter((id) => saved.includes(id)) : packCheckGreensFor(reqIds, d.staffCheck?.[p.key]);
+        next[p.key] = Object.fromEntries(ids.map((id) => [id, true]));
+      }
+      setData(d);
+      setGreens(next);
+      setActive((a) => (a && (d.attendees || []).some((p) => p.key === a) ? a : d.attendees?.[0]?.key || null));
+      return d;
+    } catch (err) {
+      console.error("loadPackCheck failed:", err);
+      setError(staffErrorMessage(err));
+      return null;
+    }
   };
   useEffect(() => { load(); }, [event.id, uid]); // eslint-disable-line react-hooks/exhaustive-deps
-  const items = (data?.list?.sections || []).flatMap((s) => (s.items || []).map((i) => ({ ...i, section: s.title })));
-  const ordered = [...items.filter((i) => i.required), ...items.filter((i) => !i.required)];
-  const record = async (key, status) => {
-    setBusy(key); setError("");
-    try {
-      await savePackCheck(event.id, uid, key, status, Object.keys(missing[key] || {}).filter((id) => missing[key][id]));
-      await load();
-    } catch (err) { console.error("savePackCheck failed:", err); setError(staffErrorMessage(err)); }
-    finally { setBusy(null); }
+
+  const sections = reqSections(data?.list);
+  const reqIds = sections.flatMap((s) => s.items.map((i) => i.id));
+  const person = (data?.attendees || []).find((p) => p.key === active) || null;
+  const mine = (person && greens[person.key]) || {};
+  const nGreen = reqIds.filter((id) => mine[id]).length;
+  const allGreen = nGreen === reqIds.length;
+  const ticks = (person && data?.ticks?.[person.key]) || {};
+  const check = person ? data?.staffCheck?.[person.key] : null;
+  const party = data?.party || { callsign: booking.callsign || "Player", size: (data?.attendees || []).length || 1, checkedIn: !!booking.checkedIn, checkedInAt: null };
+
+  const toggle = (id) => {
+    if (!person || busy) return;
+    const cur = { ...mine };
+    if (cur[id]) delete cur[id]; else cur[id] = true;
+    setGreens((g) => ({ ...g, [person.key]: cur }));
+    writeDraft(person.key, Object.keys(cur));
   };
+  const record = async (status) => {
+    if (!person) return;
+    const key = person.key;
+    const verified = reqIds.filter((id) => mine[id]);
+    const missing = reqIds.filter((id) => !mine[id]);
+    setBusy(status); setError("");
+    try {
+      await savePackCheck(event.id, uid, key, status, verified, missing);
+      writeDraft(key, null);
+      const d = await load();
+      // Next person in the party who hasn't been checked yet.
+      const nextP = (d?.attendees || []).find((p) => p.key !== key && !d.staffCheck?.[p.key]);
+      if (nextP) setActive(nextP.key);
+    } catch (err) {
+      console.error("savePackCheck failed:", err);
+      setError(staffErrorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const checkedInTime = packTimeLabel(party.checkedInAt);
+  const checkTime = packTimeLabel(check?.at);
   return (
-    <div className="fixed inset-0 overflow-y-auto" style={{ background: T.void, zIndex: 2000 }}>
-      <StaffHeader title={booking.callsign || "Player"} sub="Pack List check" onBack={onClose} />
-      <div className="px-6 pt-4 pb-24">
-        {error && <p className="text-[12px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
+    <div className="fixed inset-0 flex flex-col" style={{ background: T.void, zIndex: 2000 }}>
+      <StaffHeader title={party.callsign} sub="Pack List check" onBack={onClose} />
+      <div className="flex-1 overflow-y-auto px-4 pt-4" style={{ paddingBottom: 120 }}>
+        {error && <p className="text-[13px] mb-3" style={{ ...body, color: T.alert }}>{error}</p>}
         {!data ? (
           !error && <div className="text-[13px] py-6 text-center" style={{ ...body, color: T.ashFaint }}>Loading…</div>
-        ) : data.attendees.map((p) => {
-          const ticks = data.ticks?.[p.key] || {};
-          const check = data.staffCheck?.[p.key];
-          const sel = missing[p.key] || {};
-          const nSel = Object.values(sel).filter(Boolean).length;
-          return (
-            <div key={p.key} className="mb-4 p-4" style={staffCard()}>
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-[14px] font-semibold" style={{ ...display, color: T.ash }}>{p.name}</div>
-                {check && <Pill label={check.status === "passed" ? "Passed" : `Missing ${check.missing?.length || 0}`} tone={check.status === "passed" ? "good" : "alert"} />}
+        ) : !person ? (
+          <p className="text-[13px]" style={{ ...body, color: T.ashFaint }}>Nobody on this booking to check.</p>
+        ) : (
+          <>
+            <div className="p-4 mb-3" style={staffCard()}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[22px] font-semibold truncate" style={{ ...display, color: T.ash }}>{person.name}</div>
+                  {person.realName && <div className="text-[13px] truncate" style={{ ...body, color: T.ashDim }}>{person.realName}</div>}
+                </div>
+                {check && <Pill label={check.status === "passed" ? "Passed" : `Failed · ${check.missing?.length || 0} missing`} tone={check.status === "passed" ? "good" : "alert"} />}
               </div>
-              <div className="text-[11px] mb-2" style={{ ...body, color: T.ashFaint }}>Tap anything they don't have. ✓ = they ticked it off in the app.</div>
-              {ordered.map((i) => (
-                <button key={i.id} onClick={() => setMissing((m) => ({ ...m, [p.key]: { ...(m[p.key] || {}), [i.id]: !sel[i.id] } }))} className="w-full flex items-center justify-between py-1.5 text-left" style={{ borderBottom: `1px solid ${T.line}` }}>
-                  <span className="text-[13px]" style={{ ...body, color: sel[i.id] ? T.alert : T.ash, textDecoration: sel[i.id] ? "line-through" : "none" }}>
-                    {i.label}{i.qty ? ` · ${i.qty}` : ""}{i.required ? "" : <span style={{ color: T.ashFaint }}> (optional)</span>}
-                  </span>
-                  <span className="text-[11px] flex-shrink-0 ml-2" style={{ ...mono, color: ticks[i.id] ? T.good : T.ashFaint }}>{ticks[i.id] ? "✓" : ""}</span>
-                </button>
-              ))}
-              <div className="flex gap-2 mt-3">
-                <button onClick={() => record(p.key, "passed")} disabled={busy !== null || nSel > 0} className="flex-1 py-2.5 text-[13px] font-semibold" style={{ ...body, background: T.good, color: T.onGood, borderRadius: T.rPill, opacity: busy !== null || nSel > 0 ? 0.5 : 1 }}>Passed</button>
-                <button onClick={() => record(p.key, "missing")} disabled={busy !== null || nSel === 0} className="flex-1 py-2.5 text-[13px] font-semibold" style={{ ...body, background: T.alert, color: T.onAlert, borderRadius: T.rPill, opacity: busy !== null || nSel === 0 ? 0.5 : 1 }}>{nSel > 0 ? `Missing ${nSel}` : "Missing items"}</button>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px]" style={{ ...body, color: T.ashFaint }}>
+                {person.ticket && <span>{person.ticket}</span>}
+                <span>{party.size > 1 ? `Party of ${party.size}` : "1 player"}</span>
+                <span style={{ color: party.checkedIn ? T.good : T.alert }}>{party.checkedIn ? `Checked in${checkedInTime ? ` ${checkedInTime}` : ""}` : "Not checked in"}</span>
               </div>
+              {check && (check.byName || checkTime) && (
+                <div className="text-[11px] mt-1.5" style={{ ...body, color: T.ashFaint }}>Last checked{check.byName ? ` by ${check.byName}` : ""}{checkTime ? ` at ${checkTime}` : ""}</div>
+              )}
             </div>
-          );
-        })}
+
+            {data.attendees.length > 1 && (
+              <div className="flex gap-2 mb-3 overflow-x-auto pb-1">
+                {data.attendees.map((p) => {
+                  const st = data.staffCheck?.[p.key]?.status;
+                  const on = p.key === active;
+                  return (
+                    <button key={p.key} onClick={() => setActive(p.key)} disabled={busy !== null} className="px-4 flex items-center gap-2 flex-shrink-0 text-[14px] font-semibold" style={{ ...body, minHeight: 44, borderRadius: T.rPill, background: on ? T.ash : T.panel, color: on ? T.onAsh : T.ash, border: `1px solid ${on ? T.ash : T.line}` }}>
+                      {st && <span style={{ width: 8, height: 8, borderRadius: 4, background: st === "passed" ? T.good : T.alert }} />}
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between mb-2 px-1">
+              <span className="text-[11px] font-semibold uppercase" style={{ ...mono, color: T.ashDim, letterSpacing: "0.08em" }}>Required items</span>
+              <span className="text-[12px] font-semibold" style={{ ...mono, color: allGreen ? T.good : T.ashDim }}>{nGreen}/{reqIds.length}</span>
+            </div>
+            {reqIds.length === 0 ? (
+              <p className="text-[13px] px-1" style={{ ...body, color: T.ashFaint }}>This packing list has no required items. Tap Pass.</p>
+            ) : sections.map((s) => (
+              <div key={s.id} className="mb-3">
+                {s.title && <div className="text-[11px] uppercase mb-1.5 px-1" style={{ ...mono, color: T.ashFaint, letterSpacing: "0.06em" }}>{s.title}</div>}
+                <div className="grid gap-2">
+                  {s.items.map((i) => {
+                    const on = !!mine[i.id];
+                    const said = ticks[i.id] === true;
+                    return (
+                      <button key={i.id} onClick={() => toggle(i.id)} disabled={busy !== null} aria-pressed={on} className="w-full flex items-center gap-3 px-4 py-3 text-left transition-transform duration-100 active:scale-[0.98]" style={{ minHeight: 60, borderRadius: T.rCard, background: on ? T.good : T.panel, border: `1px solid ${on ? T.good : T.line}` }}>
+                        <span className="flex items-center justify-center flex-shrink-0" style={{ width: 28, height: 28, borderRadius: 14, border: `2px solid ${on ? T.onGood : T.line}` }}>
+                          {on && <Check size={16} color={T.onGood} />}
+                        </span>
+                        <span className="flex-1 min-w-0">
+                          <span className="block text-[15px] font-semibold" style={{ ...body, color: on ? T.onGood : T.ash }}>{i.label}{i.qty ? ` · ${i.qty}` : ""}</span>
+                          {i.note && <span className="block text-[12px]" style={{ ...body, color: on ? T.onGood : T.ashFaint, opacity: on ? 0.85 : 1 }}>{i.note}</span>}
+                        </span>
+                        {said && <span className="text-[9px] font-semibold flex-shrink-0" style={{ ...mono, color: on ? T.onGood : T.ashFaint, opacity: 0.6, letterSpacing: "0.06em" }} title="The player ticked this off in their app">PACKED</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            <p className="text-[11px] mt-1 px-1" style={{ ...body, color: T.ashFaint }}>Tap each item you can see. Tap again to undo. PACKED means the player ticked it off in their app.</p>
+          </>
+        )}
       </div>
+      {data && person && (
+        <div className="absolute left-0 right-0 bottom-0 px-4 pt-3 flex gap-3" style={{ background: T.void, borderTop: `1px solid ${T.line}`, paddingBottom: "calc(12px + env(safe-area-inset-bottom))" }}>
+          <button onClick={() => record("missing")} disabled={busy !== null || allGreen} className="flex-1 text-[16px] font-bold transition-transform duration-100 active:scale-[0.97]" style={{ ...body, minHeight: 56, background: T.alert, color: T.onAlert, borderRadius: T.rPill, opacity: busy !== null || allGreen ? 0.4 : 1 }}>
+            {busy === "missing" ? "Saving…" : "Fail"}
+          </button>
+          <button onClick={() => record("passed")} disabled={busy !== null || !allGreen} className="flex-1 text-[16px] font-bold transition-transform duration-100 active:scale-[0.97]" style={{ ...body, minHeight: 56, background: T.good, color: T.onGood, borderRadius: T.rPill, opacity: busy !== null || !allGreen ? 0.4 : 1 }}>
+            {busy === "passed" ? "Saving…" : "Pass"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -10547,6 +11472,28 @@ function StaffVerifyEmailScreen({ email, sent, onCheck, onResend, onLogout }) {
       </button>
     </div>
   );
+}
+
+// Keep your place across a reload (2026-12-18, Michael): the update toast or
+// a browser refresh used to drop organizers back on the Dashboard. The tab
+// and the open screen (with its event) are saved to sessionStorage and put
+// back once events load. The event editor isn't restored: its unsaved
+// typing can't survive a reload anyway.
+const NAV_KEY = "atlas-major-nav-v1";
+const NAV_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const NAV_TABS = new Set(["dashboard", "events", "analytics", "roster", "settings"]);
+const NAV_EVENT_OVERLAYS = new Set(["roster", "checkIn", "packCheck", "eventOverview", "eventAnalytics", "eventStaff", "eventSchedule", "bookingEmail", "packResults"]);
+const NAV_PLAIN_OVERLAYS = new Set(["discounts", "staffManage", "payouts", "billing", "yearInReview"]);
+function readSavedNav() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(NAV_KEY) || "null");
+    if (!s || !(Date.now() - (s.at || 0) < NAV_MAX_AGE_MS)) return null;
+    const tab = NAV_TABS.has(s.activeTab) ? s.activeTab : null;
+    const overlay = NAV_PLAIN_OVERLAYS.has(s.overlay) || (NAV_EVENT_OVERLAYS.has(s.overlay) && typeof s.eventId === "string" && s.eventId) ? s.overlay : null;
+    return tab || overlay ? { tab, overlay, eventId: overlay && NAV_EVENT_OVERLAYS.has(overlay) ? s.eventId : null } : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
@@ -10681,7 +11628,11 @@ export default function App() {
   const pendingFields = MAJOR_APP ? NO_FIELDS : realPendingFields;
   const { claimField, requestClaimCode, verifyWebsiteClaim, requestEmailClaim, verifyEmailClaim, updateFieldProfile } = useFieldActions();
 
-  const [activeTab, setActiveTab] = useState("dashboard"); // dashboard | events | analytics | roster | settings
+  const isDesktop = useIsDesktop();
+  // Desktop roster (2026-12-16): the scanner docks beside the roster.
+  const [deskScan, setDeskScan] = useState(false);
+  const [savedNav] = useState(readSavedNav);
+  const [activeTab, setActiveTab] = useState(() => savedNav?.tab || "dashboard"); // dashboard | events | analytics | roster | settings
   // Daylight mode: light, high-contrast palette for check-in outdoors.
   // Remembered on this device. applyPalette runs during render, before any
   // child screen reads T.
@@ -10718,6 +11669,31 @@ export default function App() {
   // Passing the uid always: organizer events (hostOwnerId == uid) are merged
   // in with field events. A field-only account simply matches none.
   const { events: allMyEvents, eventsLoading: allMyEventsLoading } = useOwnerEvents(myFieldIds, user?.uid);
+  // Put the saved screen back once (see readSavedNav). An event that's gone
+  // just leaves the tab showing.
+  const navRestoreRef = useRef(savedNav?.overlay ? savedNav : null);
+  useEffect(() => {
+    const s = navRestoreRef.current;
+    if (!s || !user?.uid) return;
+    if (s.eventId && allMyEventsLoading) return;
+    navRestoreRef.current = null;
+    if (!s.eventId) { setOverlay(s.overlay); return; }
+    const ev = allMyEvents.find((e) => e.id === s.eventId);
+    if (!ev) return;
+    if (s.overlay === "roster" || s.overlay === "checkIn" || s.overlay === "packCheck") setRosterEvent(ev);
+    else if (s.overlay === "eventStaff") { setStaffBack(null); setStaffEvent(ev); }
+    else setEditingEvent(ev);
+    setOverlay(s.overlay);
+  }, [user?.uid, allMyEventsLoading, allMyEvents]);
+  useEffect(() => {
+    if (navRestoreRef.current) return; // don't overwrite it before it's put back
+    const eventId = ["roster", "checkIn", "packCheck"].includes(overlay) ? rosterEvent?.id
+      : overlay === "eventStaff" ? staffEvent?.id
+      : overlay === "eventOverview" || overlay === "eventAnalytics" || overlay === "eventSchedule" || overlay === "bookingEmail" || overlay === "packResults" ? editingEvent?.id : null;
+    try {
+      sessionStorage.setItem(NAV_KEY, JSON.stringify({ at: Date.now(), activeTab, overlay, eventId: eventId || null }));
+    } catch { /* storage off: a reload starts on the Dashboard */ }
+  }, [activeTab, overlay, rosterEvent?.id, staffEvent?.id, editingEvent?.id]);
   const { createEvent, createMajorEvent, updateEvent, deleteEvent, restoreEvent, duplicateEvent, newEventId } = useOwnerEventActions();
   const { activity, activityLoading } = useRecentActivity(myFieldIds, user?.uid);
   const { banned, bannedLoading } = useBannedPlayers(rosterEvent?.fieldId);
@@ -10791,7 +11767,7 @@ export default function App() {
   // `field` is null for organizer (Major) events, which have no claimed field.
   const openEventEdit = (field, ev) => { setActiveFieldId(field ? field.id : null); setEditingEvent(ev || null); setNewEventVenue(false); setOverlay("eventEdit"); };
   const openVenueEventEdit = () => { setActiveFieldId(null); setEditingEvent(null); setNewEventVenue(true); setOverlay("eventEdit"); };
-  const openEventOverview = (field, ev) => { setActiveFieldId(field ? field.id : null); setEditingEvent(ev); setOverlay("eventOverview"); };
+  const openEventOverview = (field, ev) => { setActiveFieldId(field ? field.id : null); setEditingEvent(ev); setOverlay("eventOverview"); if (isDesktop) setActiveTab("events"); };
   // One entry point for every "create event" button.
   //  - field owner only → straight into their field (unchanged behavior)
   //  - organizer only   → venue form
@@ -10820,6 +11796,15 @@ export default function App() {
     openCheckInFor(pick);
   };
   const closeOverlay = () => setOverlay(null);
+  useEffect(() => { if (overlay !== "roster" && overlay !== "checkIn") setDeskScan(false); }, [overlay]);
+  // Desktop left rail (2026-12-16): always on screen, so it can be clicked from
+  // an open screen too. Leaving an editor asks first, like its own Back.
+  const railNavigate = (tab) => {
+    if ((overlay === "eventEdit" || overlay === "fieldEdit") && !window.confirm("Leave this screen? Changes you haven't saved will be lost.")) return;
+    setOverlay(null);
+    setDeskScan(false);
+    setActiveTab(tab);
+  };
   // Staff controls (2026-11-29): an organizer's events use their own crew.
   const organizerScope = user?.uid ? { kind: "organizer", id: user.uid, name: profile?.organizerName || profile?.name || "Your crew" } : null;
   const openEventStaff = (ev) => { setStaffBack(overlay); setStaffEvent(ev); setOverlay("eventStaff"); };
@@ -10845,6 +11830,29 @@ export default function App() {
   }
 
   let content;
+  // Events hub as a function (2026-12-16): the desktop split shows it beside
+  // the open event.
+  const eventsHubEl = (selectedId) => (
+    <EventsHubScreen
+      myFields={myFields}
+      events={allMyEvents}
+      eventsLoading={allMyEventsLoading}
+      isFieldOwner={isFieldOwner}
+      isOrganizer={isOrganizer}
+      onNewEvent={(field) => (field ? openEventEdit(field, null) : startNewEvent())}
+      onStartNewEvent={startNewEvent}
+      onClaimField={openClaim}
+      onEditEvent={openEventEdit}
+      onOpenOverview={openEventOverview}
+      onOpenRoster={openRoster}
+      deleteEvent={deleteEvent}
+      restoreEvent={restoreEvent}
+      duplicateEvent={duplicateEvent}
+      updateEvent={updateEvent}
+      profile={profile}
+      selectedId={selectedId}
+    />
+  );
   let showNav = false;
 
   if (!user) {
@@ -11014,7 +12022,7 @@ export default function App() {
         events={allMyEvents}
         eventsLoading={allMyEventsLoading}
         myFields={myFields}
-        ui={ANALYTICS_UI}
+        ui={{ ...ANALYTICS_UI, isDesktop }}
         initialEventId={editingEvent.id}
         onBack={() => setOverlay("eventOverview")}
       />
@@ -11034,8 +12042,20 @@ export default function App() {
         allMyEvents={allMyEvents}
         onOpenStaff={liveEvent.hostOwnerId === user?.uid ? openEventStaff : undefined}
         onOpenAnalytics={() => setOverlay("eventAnalytics")}
+        onOpenSchedule={liveEvent.hostOwnerId === user?.uid ? () => setOverlay("eventSchedule") : undefined}
+        onOpenBookingEmail={liveEvent.hostOwnerId === user?.uid ? () => setOverlay("bookingEmail") : undefined}
+        onOpenPackResults={liveEvent.hostOwnerId === user?.uid ? () => setOverlay("packResults") : undefined}
       />
     );
+  } else if (overlay === "packResults" && editingEvent?.isMajor && editingEvent.hostOwnerId === user?.uid) {
+    const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
+    content = <PackResultsScreen key={liveEvent.id} ev={liveEvent} onBack={() => setOverlay("eventOverview")} />;
+  } else if (overlay === "bookingEmail" && editingEvent?.isMajor && editingEvent.hostOwnerId === user?.uid) {
+    const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
+    content = <BookingEmailScreen key={liveEvent.id} ev={liveEvent} updateEvent={updateEvent} onBack={() => setOverlay("eventOverview")} />;
+  } else if (overlay === "eventSchedule" && editingEvent?.isMajor) {
+    const liveEvent = (allMyEvents || []).find((e) => e.id === editingEvent.id) || editingEvent;
+    content = <EventScheduleScreen key={liveEvent.id} ev={liveEvent} updateEvent={updateEvent} onBack={() => setOverlay("eventOverview")} />;
   } else if (overlay === "eventEdit" && (activeField || (editingEvent ? editingEvent.isMajor : newEventVenue))) {
     const venueMode = editingEvent ? !!editingEvent.isMajor : newEventVenue;
     content = (
@@ -11081,33 +12101,14 @@ export default function App() {
   } else {
     showNav = true;
     if (activeTab === "events") {
-      content = (
-        <EventsHubScreen
-          myFields={myFields}
-          events={allMyEvents}
-          eventsLoading={allMyEventsLoading}
-          isFieldOwner={isFieldOwner}
-          isOrganizer={isOrganizer}
-          onNewEvent={(field) => (field ? openEventEdit(field, null) : startNewEvent())}
-          onStartNewEvent={startNewEvent}
-          onClaimField={openClaim}
-          onEditEvent={openEventEdit}
-          onOpenOverview={openEventOverview}
-          onOpenRoster={openRoster}
-          deleteEvent={deleteEvent}
-          restoreEvent={restoreEvent}
-          duplicateEvent={duplicateEvent}
-          updateEvent={updateEvent}
-          profile={profile}
-        />
-      );
+      content = eventsHubEl(null);
     } else if (activeTab === "analytics") {
       content = (
         <AnalyticsSuite
           events={allMyEvents}
           eventsLoading={allMyEventsLoading}
           myFields={myFields}
-          ui={ANALYTICS_UI}
+          ui={{ ...ANALYTICS_UI, isDesktop }}
         />
       );
     } else if (activeTab === "roster") {
@@ -11128,6 +12129,7 @@ export default function App() {
           onOpenBilling={() => setOverlay("billing")}
           onOpenPayouts={() => setOverlay("payouts")}
           onOpenYearInReview={() => setOverlay("yearInReview")}
+          showYearInReview={ownerHasYearInReview(allMyEvents)}
           onOpenStaff={() => setOverlay("staffManage")}
           onOpenDiscounts={() => setOverlay("discounts")}
           onLogout={handleLogout}
@@ -11167,6 +12169,72 @@ export default function App() {
     }
   }
 
+  // Desktop Events (2026-12-16): the list on the left, the open event on the right.
+  let desktopWide = (showNav && activeTab === "dashboard") || overlay === "eventEdit";
+  // Sign-in, terms and setup screens come before any of the real ones.
+  const gatesPassed = showNav || ["staffManage", "eventStaff", "field", "fieldEdit", "eventAnalytics", "eventOverview", "roster", "checkIn", "packCheck", "packResults", "bookingEmail", "eventSchedule", "discounts"].includes(overlay);
+  if (isDesktop && activeTab === "events" && (showNav || overlay === "eventOverview")) {
+    const paneOpen = overlay === "eventOverview";
+    content = (
+      <div className="h-full flex">
+        <div className="h-full flex-shrink-0 relative" style={{ width: "clamp(320px, 30%, 440px)", borderRight: `1px solid ${T.line}` }}>{eventsHubEl(paneOpen ? editingEvent?.id : null)}</div>
+        <div className="h-full flex-1 min-w-0 relative">
+          {paneOpen ? <div className="h-full relative">{content}</div> : (
+            <div className="h-full flex flex-col items-center justify-center text-center px-8" style={{ background: T.void }}>
+              <Calendar size={28} color={T.ashFaint} />
+              <div className="text-[20px] font-bold uppercase mt-3" style={{ ...cond, color: T.ash }}>Pick an event</div>
+              <div className="text-[13px] mt-1" style={{ ...body, color: T.ashDim }}>Its bookings, waivers, pricing and roster open here.</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+    desktopWide = true;
+  }
+
+  // Desktop roster (2026-12-16): roster on the left, scanner docked on the right.
+  // The camera starts only when asked (Start check-in, Start scanning, or the
+  // rail's Scan button), and scans show up in the roster as they land.
+  if (isDesktop && rosterEvent && (overlay === "roster" || overlay === "checkIn")) {
+    const scanning = overlay === "checkIn" || deskScan;
+    const stopScan = () => { setDeskScan(false); if (overlay === "checkIn") setOverlay("roster"); };
+    content = (
+      <div className="h-full flex">
+        <div className="h-full flex-1 min-w-0 relative">
+          <div className="h-full relative">
+            <RosterScreen
+              event={rosterEvent}
+              onBack={closeOverlay}
+              onOpenCheckIn={() => setDeskScan(true)}
+              banned={banned}
+              bannedLoading={bannedLoading}
+              banPlayer={banPlayer}
+              unbanPlayer={unbanPlayer}
+              profile={profile}
+            />
+          </div>
+        </div>
+        <aside aria-label="Scanner" className="h-full flex-shrink-0 relative" style={{ width: "clamp(300px, 28%, 420px)", borderLeft: `1px solid ${T.line}`, background: T.panel }}>
+          {scanning ? (
+            <CheckInScreen key={rosterEvent.id} event={rosterEvent} onBack={stopScan} />
+          ) : (
+            <div className="h-full flex flex-col" style={{ padding: "28px 22px" }}>
+              <div className="text-[22px] font-bold uppercase leading-none" style={{ ...cond, color: T.ash }}>Scan tickets</div>
+              <div className="mt-5 flex items-center justify-center" style={{ aspectRatio: "1 / 1", borderRadius: T.rHero, background: T.void, border: `1px solid ${T.line}` }}>
+                <ScanLine size={56} color={T.ashFaint} strokeWidth={1.5} />
+              </div>
+              <div className="text-[13px] mt-4 text-center" style={{ ...body, color: T.ashDim }}>Turn on this computer's camera to scan tickets here. The roster stays open and updates as players check in.</div>
+              <button onClick={() => setDeskScan(true)} className="mt-4 flex items-center justify-center gap-2 text-[14px] font-semibold transition-transform duration-100 active:scale-[0.98]" style={{ ...body, minHeight: 48, borderRadius: 12, background: T.accent, color: T.onAccent }}>
+                <ScanLine size={18} strokeWidth={2.2} /> Start scanning
+              </button>
+            </div>
+          )}
+        </aside>
+      </div>
+    );
+    desktopWide = true;
+  }
+
   return (
     <div
       className="w-full flex flex-col app-shell-height"
@@ -11178,11 +12246,26 @@ export default function App() {
           Test account · events are hidden from players
         </div>
       )}
+      {isDesktop ? (
+        <div className="flex-1 min-h-0 flex">
+          <OwnerSideRail active={showNav ? activeTab : null} onNavigate={railNavigate} onScan={handleNavScan} profile={profile} />
+          <div className="flex-1 min-w-0 relative desk-content">
+            {/* Everything fills the window except short, single-message pages. */}
+            {desktopWide || !DESK_NARROW.has(overlay) && gatesPassed ? content : <div className="h-full relative mx-auto" style={{ maxWidth: 900 }}>{content}</div>}
+            {needRefresh && <UpdateAvailableToast onRefresh={refreshNow} />}
+          </div>
+        </div>
+      ) : (
       <div className="flex-1 min-h-0 relative">
         {content}
         {showNav && <OwnerBottomNav active={activeTab} onNavigate={setActiveTab} onScan={handleNavScan} />}
         {needRefresh && <UpdateAvailableToast onRefresh={refreshNow} />}
       </div>
+      )}
     </div>
   );
 }
+
+// What starts a new block in DeskSections (declared up top, filled here once
+// every component exists).
+DESK_HEADS.push(Eyebrow, SectionHead, MapsEditor, OwnerFeedbackSection);
